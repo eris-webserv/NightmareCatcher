@@ -1,0 +1,31 @@
+diff --git a/base/trace_event/malloc_dump_provider.cc b/base/trace_event/malloc_dump_provider.cc
+index 37f1fc592a..04b60057e7 100644
+--- a/base/trace_event/malloc_dump_provider.cc
++++ b/base/trace_event/malloc_dump_provider.cc
+@@ -40,6 +40,7 @@
+ #include <features.h>
+ #endif
+ 
++
+ #if PA_BUILDFLAG(USE_PARTITION_ALLOC_AS_MALLOC)
+ #include "base/memory/advanced_memory_safety_checks.h"
+ #include "base/no_destructor.h"
+@@ -267,16 +268,11 @@ void ReportMallinfoStats(ProcessMemoryDump* pmd,
+                          size_t* resident_size,
+                          size_t* allocated_objects_size,
+                          size_t* allocated_objects_count) {
+-#if defined(__GLIBC__) && defined(__GLIBC_PREREQ)
+-#if __GLIBC_PREREQ(2, 33)
+-#define MALLINFO2_FOUND_IN_LIBC
++#if BUILDFLAG(IS_LINUX) && defined(__GLIBC__)
+   struct mallinfo2 info = mallinfo2();
+-#endif
+-#endif  // defined(__GLIBC__) && defined(__GLIBC_PREREQ)
+-#if !defined(MALLINFO2_FOUND_IN_LIBC)
++#else
+   struct mallinfo info = mallinfo();
+ #endif
+-#undef MALLINFO2_FOUND_IN_LIBC
+   // In case of Android's jemalloc |arena| is 0 and the outer pages size is
+   // reported by |hblkhd|. In case of dlmalloc the total is given by
+   // |arena| + |hblkhd|. For more details see link: http://goo.gl/fMR8lF.

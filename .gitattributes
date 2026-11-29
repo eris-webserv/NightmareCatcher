@@ -1,0 +1,9 @@
+libs/**/*.so filter=lfs diff=lfs merge=lfs -text
+libs/**/*.so.* filter=lfs diff=lfs merge=lfs -text
+libs/**/*.a filter=lfs diff=lfs merge=lfs -text
+libs/**/*.pak filter=lfs diff=lfs merge=lfs -text
+libs/**/*.dat filter=lfs diff=lfs merge=lfs -text
+libs/**/*.bin filter=lfs diff=lfs merge=lfs -text
+libs/**/chrome-sandbox filter=lfs diff=lfs merge=lfs -text
+libs/**/*.AppImage filter=lfs diff=lfs merge=lfs -text
+libs/**/*.bz2 filter=lfs diff=lfs merge=lfs -text

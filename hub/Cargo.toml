@@ -1,0 +1,30 @@
+[package]
+name = "byold"
+version = "0.2.1"
+edition = "2024"
+description = "BYOLD native hub"
+
+[features]
+default = ["desktop", "rc", "debug"]
+rc = []
+rc2 = []
+debug = []
+desktop = ["dep:rodio", "dep:eframe", "dep:zeroize", "dep:getrandom", "dep:image", "dep:byold-ui", "dep:wire"]
+
+[dependencies]
+rodio = { version = "0.20", optional = true, default-features = false, features = ["vorbis"] }
+byold-build-info = { path = "../shared/build-info" }
+wire = { path = "../wire", optional = true }
+nc-launch = { path = "../shared/client-launch" }
+byold-ui = { path = "../shared/shared-ui", optional = true }
+image = { version = "0.25", optional = true, default-features = false, features = ["png"] }
+zeroize = { version = "1", optional = true }
+getrandom = { version = "0.3", optional = true }
+directories-next = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+eframe = { version = "0.37", optional = true, default-features = false, features = ["clipboard", "default_fonts", "glow", "links", "wayland", "x11"] }
+
+[[bin]]
+name = "byold"
+required-features = ["desktop"]

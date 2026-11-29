@@ -1,0 +1,9 @@
+{
+  "type": "source-built-minimal",
+  "name": "cef_binary_156.0.0-master.3709+g46ff67d+chromium-156.0.8078.0_linux64_minimal",
+  "cef_commit": "46ff67dd15839c07f1c1c919170eb70dc4f353ba",
+  "chromium": "156.0.8078.0",
+  "api_version": 15600,
+  "api_hash_linux": "6dc09eb2834fe5b61d7d8c42bbb8d8c27a2bb1b6",
+  "sysroot": "Ubuntu 22.04, glibc 2.35"
+}

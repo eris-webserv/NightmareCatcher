@@ -1,0 +1,25 @@
+[package]
+name = "nc-tracy"
+version = "0.1.0"
+edition = "2024"
+description = "Tracy zones that vanish unless the client is built with --features tracy"
+
+[features]
+enabled = ["dep:tracy-client", "dep:profiling"]
+
+[dependencies]
+# wgpu reports its internal zones through this, which shows where encoder.finish goes
+profiling = { version = "1", optional = true, features = ["profile-with-tracy"] }
+# manual-lifetime: CEF's subprocesses run this binary too, and its zygote dies if Tracy starts threads there
+tracy-client = { version = "0.18", optional = true, default-features = false, features = [
+	"enable",
+	"manual-lifetime",
+	"ondemand",
+	"only-localhost",
+	"broadcast",
+	"sampling",
+	"system-tracing",
+	"context-switch-tracing",
+	"code-transfer",
+	"callstack-inlines",
+] }

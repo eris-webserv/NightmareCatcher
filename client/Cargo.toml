@@ -1,0 +1,43 @@
+[package]
+name = "nightmarecatcher"
+version = "0.2.0"
+edition = "2024"
+description = "worst BYOND client to be written (the bar is very low)"
+
+[features]
+default = ["rc2", "debug"]
+rc = []
+rc2 = []
+debug = []
+tracy = ["nc-tracy/enabled"]
+
+[dependencies]
+byold-build-info = { path = "../shared/build-info" }
+bytemuck = "1"
+directories-next = "2"
+eframe = { version = "0.37", default-features = false, features = ["clipboard", "default_fonts", "wgpu", "wayland", "x11"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+nc-connection = { path = "connection" }
+nc-launch = { path = "../shared/client-launch" }
+nc-renderer = { path = "renderer" }
+nc-tracy = { path = "tracy" }
+nc-webview = { path = "webview" }
+parking_lot = "0.12"
+rfd = "0.15"
+rodio = { version = "0.20", default-features = false, features = ["vorbis", "wav", "mp3", "flac"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ash = { version = "0.38", default-features = false }
+glow = "0.17"
+khronos-egl = { version = "6", features = ["dynamic"] }
+libloading = "0.8"
+pollster = "0.4"
+x11rb = { version = "0.13", features = ["dri3"] }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client"] }
+

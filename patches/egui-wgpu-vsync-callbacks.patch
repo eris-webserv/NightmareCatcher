@@ -1,0 +1,18 @@
+--- a/src/winit.rs
++++ b/src/winit.rs
+@@ -784,7 +784,14 @@
+         }
+ 
+         if let Some(output_frame) = output_frame {
+-            window.pre_present_notify();
++            if matches!(
++                self.config.surface.present_mode,
++                wgpu::PresentMode::AutoVsync
++                    | wgpu::PresentMode::Fifo
++                    | wgpu::PresentMode::FifoRelaxed
++            ) {
++                window.pre_present_notify();
++            }
+ 
+             profiling::scope!("present");
+             // wgpu doesn't document where vsync can happen. Maybe here?

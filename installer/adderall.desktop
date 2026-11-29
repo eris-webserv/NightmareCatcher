@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Adderall
+Comment=Offline installer for BYOLD and NightmareCatcher
+Exec=AppRun
+Icon=application-x-executable
+Terminal=false
+Categories=Utility;

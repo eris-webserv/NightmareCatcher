@@ -1,0 +1,10 @@
+[package]
+name = "nc-webview"
+version = "0.1.0"
+edition = "2024"
+description = "CEF with a very WebView2 costume"
+
+[dependencies]
+cef = { version = "=156.4.0", default-features = false, features = ["sandbox"] }
+parking_lot = "0.12"
+rfd = "0.15"

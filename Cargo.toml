@@ -1,0 +1,27 @@
+[workspace]
+members = ["client", "client/connection", "client/renderer", "client/tracy", "client/webview", "hub", "installer", "wire", "shared/client-launch", "shared/shared-ui", "shared/build-info"]
+resolver = "3"
+
+[patch.crates-io]
+egui-wgpu = { path = "patches/egui-wgpu" }
+
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+
+[profile.dev.package."*"]
+opt-level = 2
+
+# pixel copying and decoding are unusable unoptimized
+[profile.dev.package.nightmarecatcher]
+opt-level = 3
+
+[profile.dev.package.nc-webview]
+opt-level = 3
+
+[profile.dev.package.nc-renderer]
+opt-level = 3
+
+[profile.dev.package.nc-connection]
+opt-level = 3

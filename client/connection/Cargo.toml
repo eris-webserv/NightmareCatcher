@@ -1,0 +1,11 @@
+[package]
+name = "nc-connection"
+version = "0.1.0"
+edition = "2024"
+description = "Talks to a BYOND server like DreamSeeker does"
+
+[dependencies]
+nc-renderer = { path = "../renderer" }
+nc-tracy = { path = "../tracy" }
+ureq = "3.5"
+wire = { path = "../../wire" }
