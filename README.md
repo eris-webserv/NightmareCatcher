@@ -6,11 +6,11 @@ somehow not the literal worst BYOND client reimplementation ever
 
 Releases of the client will be published to a CDN later. For now, look at `build.py` in the installer directory and figure it out yourself. :P
 
-# Licensing
+## Licensing
 
 All changes at this time are licensed under All Rights Reserved. 
 
-# AI Usage Disclosure
+## AI Usage Disclosure
 
 A major part of this project was done with the assistance of LLMs (OpenAI/Anthropic models), particularly a large amount of the coding and reverse engineering work.
 
