@@ -140,8 +140,10 @@ pub fn assignments(text: &str, url: bool) -> Vec<Assign> {
 	let decode = |s: &str| if url { url_decode(s) } else { s.to_owned() };
 	let mut out = Vec::new();
 	let mut rest = text;
+	let mut in_branch = false;
 	loop {
-		rest = rest.trim_start_matches(|c: char| c.is_ascii_whitespace() || matches!(c, ';' | '&'));
+		// stray quotes between statements too: tgstation's say button glues them on ("...=false""saybutton...")
+		rest = rest.trim_start_matches(|c: char| c.is_ascii_whitespace() || matches!(c, ';' | '&' | '"'));
 		if rest.is_empty() {
 			break;
 		}
@@ -156,7 +158,9 @@ pub fn assignments(text: &str, url: bool) -> Vec<Assign> {
 				continue;
 			}
 		}
-		let value = match rest.chars().next() {
+		let at = rest;
+		let quoted = matches!(rest.chars().next(), Some('"' | '\''));
+		let mut value = match rest.chars().next() {
 			Some(q @ ('"' | '\'')) => {
 				let mut value = String::new();
 				let mut chars = rest[1..].char_indices();
@@ -179,19 +183,82 @@ pub fn assignments(text: &str, url: bool) -> Vec<Assign> {
 				value
 			}
 			_ => {
-				let end = rest.find(ends).unwrap_or(rest.len());
+				let end = rest.find(|c| ends(c) || c == '"').unwrap_or(rest.len());
 				let value = decode(&rest[..end]);
 				rest = &rest[end..];
 				value
 			}
 		};
-		let then = rest.chars().next().unwrap_or('\0');
-		if then != '\0' {
-			rest = &rest[then.len_utf8()..];
+		// a plain setting's unquoted value takes spaces ("status.text=the floor"), up to the ; or another control's setting.
+		// tests and a conditional's branches still split on spaces
+		if !quoted && !unequal && !in_branch && !rest.trim_start_matches([' ', '\t']).starts_with('?') {
+			let end = at.find(|c| c == ';' || c == '"' || (url && c == '&')).unwrap_or(at.len());
+			let end = next_setting(&at[..end]).unwrap_or(end);
+			value = decode(at[..end].trim_end());
+			rest = &at[end..];
 		}
+		let after = rest.trim_start_matches([' ', '\t']);
+		let spaced = after.len() != rest.len();
+		rest = after;
+		// ' ' keeps going in a conditional's branch, anything else ends it
+		let then = match rest.chars().next() {
+			Some(c @ ('?' | ':' | ';' | '&')) => {
+				rest = &rest[1..];
+				if c == '&' { ';' } else { c }
+			}
+			None => '\0',
+			Some(_) if spaced => ' ',
+			Some(_) => ';',
+		};
+		in_branch = match then {
+			'?' => true,
+			' ' | ':' => in_branch,
+			_ => false,
+		};
 		out.push(Assign { key: key.trim().to_owned(), value, unequal, then });
 	}
 	out
+}
+
+// where "a.b=true c.d=0,30" starts its second setting: a space, then a dotted key and = or !=
+fn next_setting(value: &str) -> Option<usize> {
+	value.char_indices().filter(|(_, c)| c.is_ascii_whitespace()).map(|(i, _)| i).find(|&i| {
+		let word = value[i..].trim_start();
+		let word = word.strip_prefix(':').unwrap_or(word);
+		let len = word.find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))).unwrap_or(word.len());
+		let key = &word[..len];
+		let parts_ok = key.split('.').count() > 1 && key.split('.').all(|p| !p.is_empty());
+		parts_ok && (word[len..].starts_with('=') || word[len..].starts_with("!="))
+	})
+}
+
+// winset text with Dream Seeker's conditionals: "a.b=true ? x.y=1 z.w=2 : x.y=0".
+// each setting applies before the next test reads, like stock
+pub fn run_winset(text: &str, url: bool, current: &dyn Fn(&str) -> String, apply: &mut dyn FnMut(String, String)) {
+	let (mut depth, mut skip) = (0u8, false);
+	for a in assignments(text, url) {
+		if depth != 0 {
+			let was = skip;
+			if a.then != ' ' {
+				skip = !skip;
+				if a.then != ':' || {
+					depth += 1;
+					depth > 2
+				} {
+					(skip, depth) = (false, 0);
+				}
+			}
+			if was {
+				continue;
+			}
+		}
+		if a.then == '?' && !a.key.is_empty() {
+			let equal = current(&a.key) == a.value;
+			(depth, skip) = (1, equal == a.unequal);
+			continue;
+		}
+		apply(a.key, a.value);
+	}
 }
 
 impl Skin {
@@ -244,11 +311,55 @@ impl Skin {
 			let c = &mut skin.controls[i];
 			c.id = format!("{}.{}", c.window, c.id);
 		}
+		for c in skin.controls.iter_mut().filter(|c| c.kind() == "INPUT" && c.get("text").is_none()) {
+			let prompt = input_prompt(c.get("command").unwrap_or_default()).to_owned();
+			c.props.insert("text".into(), prompt);
+		}
 		skin
+	}
+
+	// a button click: pushbox and checkbox flip, a radio checks itself and clears the rest of its group in that window
+	pub fn press(&mut self, button: &str) {
+		let Some(i) = self.index(button) else { return };
+		let (window, group) = (self.controls[i].window.clone(), self.controls[i].get("group").unwrap_or_default().to_owned());
+		match self.controls[i].get("button-type").unwrap_or("pushbutton") {
+			"pushbox" | "checkbox" => {
+				let on = !self.controls[i].flag("is-checked", false);
+				self.controls[i].props.insert("is-checked".into(), on.to_string());
+			}
+			"radio" => {
+				for (j, c) in self.controls.iter_mut().enumerate() {
+					if c.window == window && c.kind() == "BUTTON" && c.get("button-type") == Some("radio") && c.get("group").unwrap_or_default() == group {
+						c.props.insert("is-checked".into(), (j == i).to_string());
+					}
+				}
+			}
+			_ => {}
+		}
 	}
 
 	pub fn find(&self, id: &str) -> Option<&Control> {
 		self.index(id).map(|i| &self.controls[i])
+	}
+
+	// stock only counts a macro set once some window uses it
+	pub fn macro_sets(&self) -> Vec<&str> {
+		let mut sets: Vec<&str> = Vec::new();
+		let used = self.controls.iter().filter(|c| c.kind() == "MAIN" && c.id == c.window).filter_map(|c| c.get("macro")).filter(|m| !m.is_empty());
+		for set in used {
+			if !sets.iter().any(|s| s.eq_ignore_ascii_case(set)) {
+				sets.push(set);
+			}
+		}
+		sets
+	}
+
+	pub fn exists(&self, id: &str) -> &str {
+		match self.find(id) {
+			Some(c) => c.kind(),
+			None if self.macro_sets().iter().any(|s| s.eq_ignore_ascii_case(id)) => "MACRO",
+			None => "",
+		}
 	}
 
 	pub fn status_handlers(&self, from: &str) -> Vec<(&str, &str)> {
@@ -313,6 +424,12 @@ impl Skin {
 	}
 
 	fn index(&self, id: &str) -> Option<usize> {
+		// ":map" is the default control of that type
+		if let Some(kind) = id.strip_prefix(':') {
+			let kind = kind.to_ascii_uppercase();
+			let of = |default: bool| self.controls.iter().position(|c| c.kind() == kind && (!default || c.flag("is-default", false)));
+			return of(true).or_else(|| of(false));
+		}
 		let name = Control::name;
 		let tail = |n: &str| {
 			let (n, id) = (n.as_bytes(), id.as_bytes());
@@ -372,10 +489,40 @@ impl Skin {
 			}
 			let value = if prop == "type" { value.to_ascii_uppercase() } else { value };
 			if let Some(c) = self.find_mut(&id) {
+				if prop == "command" && c.kind() == "INPUT" && c.get("text").unwrap_or_default() == input_prompt(c.get("command").unwrap_or_default()) {
+					c.props.insert("text".into(), input_prompt(&value).to_owned());
+				}
 				c.props.insert(prop, value);
 			}
 		}
 		commands
+	}
+
+	// copies the skin file's version, not the current state
+	pub fn winclone(&mut self, template: &[Control], from: &str, to: &str) {
+		let mut copies: Vec<Control> = template.iter().filter(|c| c.window == from).cloned().collect();
+		if copies.is_empty() {
+			let props = match from {
+				"window" => Props::from([("type".into(), "MAIN".into())]),
+				"pane" => Props::from([("type".into(), "MAIN".into()), ("is-pane".into(), "true".into())]),
+				_ => return,
+			};
+			copies.push(Control { id: from.into(), window: from.into(), props });
+		}
+		self.controls.retain(|c| c.window != to);
+		let prefix = format!("{from}.");
+		for mut c in copies {
+			if c.id == c.window {
+				c.id = to.into();
+				if c.kind() == "MAIN" && !c.flag("is-pane", false) {
+					c.props.insert("is-visible".into(), "false".into());
+				}
+			} else if let Some(id) = c.id.strip_prefix(&prefix) {
+				c.id = format!("{to}.{id}");
+			}
+			c.window = to.into();
+			self.controls.push(c);
+		}
 	}
 
 	pub fn macro_for(&self, set: &str, key: &str, mods: [bool; 3], suffix: &str) -> Vec<&str> {
@@ -428,47 +575,141 @@ impl Combo {
 	}
 }
 
-impl Skin {
+pub type Live<'a> = &'a dyn Fn(&Control, &str) -> Option<String>;
 
-	pub fn winget(&self, ids: &str, props: &str, live: &dyn Fn(&Control, &str) -> Option<String>) -> String {
+// every param winget "*" lists, in Dream Seeker's order, with the value it answers when unset.
+// from the ds-skin1 capture (seeker-mcp docs/protocol.md, "The skin")
+const COMMON: &[(&str, &str)] = &[
+	("runtime", "false"), ("type", ""), ("pos", "0,0"), ("size", "0x0"), ("anchor1", "-1,-1"), ("anchor2", "-1,-1"),
+	("font-family", ""), ("font-size", "0"), ("font-style", ""), ("text-color", "#000000"), ("background-color", "none"),
+	("is-visible", "true"), ("is-disabled", "false"), ("is-transparent", "false"), ("is-default", "false"), ("border", "none"),
+	("drop-zone", "false"), ("right-click", "false"), ("saved-params", ""), ("on-size", ""), ("flash", "0"),
+];
+
+const MACRO: &[(&str, &str)] = &[("runtime", "false"), ("name", ""), ("command", ""), ("is-disabled", "false"), ("map-to", ""), ("pass-through", "false")];
+
+fn own_params(kind: &str) -> &'static [(&'static str, &'static str)] {
+	match kind {
+		"MAP" => &[("icon-size", "0"), ("text-mode", "false"), ("letterbox", "true"), ("zoom", "0"), ("zoom-mode", "normal"), ("view-size", "0x0"), ("on-show", ""), ("on-hide", ""), ("style", "")],
+		"MAIN" => &[
+			("title", ""), ("titlebar", "true"), ("statusbar", "true"), ("can-close", "true"), ("can-minimize", "true"), ("can-resize", "true"),
+			("is-pane", "false"), ("is-minimized", "false"), ("is-maximized", "false"), ("is-fullscreen", "false"), ("can-scroll", "none"),
+			("icon", ""), ("image", ""), ("image-mode", "stretch"), ("keep-aspect", "false"), ("transparent-color", "none"), ("alpha", "255"),
+			("macro", ""), ("menu", ""), ("on-close", ""), ("outer-size", "0x0"), ("outer-pos", "0,0"), ("inner-size", "0x0"), ("inner-pos", "0,0"),
+			("screen-size", "0x0"), ("screen-pos", "0,0"), ("on-status", ""),
+		],
+		"CHILD" => &[("left", ""), ("right", ""), ("is-vert", "false"), ("splitter", "50"), ("show-splitter", "true"), ("lock", "none")],
+		"LABEL" => &[("text", ""), ("image", ""), ("image-mode", "center"), ("keep-aspect", "false"), ("align", "center"), ("text-wrap", "false"), ("allow-html", "false"), ("letterbox", "true")],
+		"BAR" => &[("bar-color", "#ffffff"), ("is-slider", "false"), ("width", "10"), ("dir", "east"), ("angle1", "0"), ("angle2", "180"), ("value", "0"), ("on-change", "")],
+		"GRID" => &[
+			("cells", "0x0"), ("current-cell", "0,0"), ("show-lines", "both"), ("small-icons", "false"), ("show-names", "true"), ("enable-http-images", "false"),
+			("cell-span", "1x1"), ("link-color", "#0000ff"), ("visited-color", "#ff00ff"), ("line-color", "#c0c0c0"), ("highlight-color", "#000000"), ("style", ""), ("is-list", "false"),
+		],
+		"INFO" => &[
+			("highlight-color", "#00ff00"), ("tab-text-color", "#000000"), ("tab-background-color", "none"), ("tab-font-family", ""), ("tab-font-size", "0"),
+			("tab-font-style", ""), ("allow-html", "true"), ("multi-line", "true"), ("on-show", ""), ("on-hide", ""), ("on-tab", ""), ("prefix-color", "none"),
+			("suffix-color", "none"), ("has-stats", "true"), ("has-verbs", "true"),
+		],
+		"INPUT" => &[("command", ""), ("text", ""), ("multi-line", "false"), ("is-password", "false"), ("no-command", "false"), ("on-focus", ""), ("on-blur", "")],
+		"TAB" => &[("tabs", ""), ("current-tab", ""), ("multi-line", "true"), ("on-tab", "")],
+		"BUTTON" => &[("text", ""), ("image", ""), ("command", ""), ("is-flat", "false"), ("is-checked", "false"), ("group", ""), ("button-type", "pushbutton")],
+		"OUTPUT" => &[("link-color", "#0000ff"), ("visited-color", "#ff00ff"), ("style", ""), ("enable-http-images", "false"), ("max-lines", "1000"), ("image", ""), ("legacy-size", "true")],
+		"BROWSER" => &[("show-history", "false"), ("show-url", "false"), ("auto-format", "false"), ("use-title", "false"), ("on-show", ""), ("on-hide", ""), ("inner-background-color", "none")],
+		_ => &[],
+	}
+}
+
+fn params_of(kind: &str) -> Vec<(&'static str, &'static str)> {
+	if kind == "MACRO" {
+		return MACRO.to_vec();
+	}
+	let common = COMMON.iter().map(|&(p, default)| {
+		let default = match (kind, p) {
+			("MAP", "text-color") => "none",
+			("GRID" | "INFO" | "INPUT" | "OUTPUT", "background-color") => "#ffffff",
+			("MAP" | "GRID" | "INFO", "drop-zone") => "true",
+			("MAP", "saved-params") => "zoom;letterbox;zoom-mode",
+			("MAIN", "saved-params") => "pos;size;is-minimized;is-maximized",
+			("CHILD", "saved-params") => "splitter",
+			("BUTTON", "saved-params") => "is-checked",
+			("OUTPUT", "saved-params") => "max-lines",
+			_ => default,
+		};
+		(p, default)
+	});
+	common.chain(own_params(kind).iter().copied()).collect()
+}
+
+// these answer in DM quotes in a "*" listing
+fn is_text(param: &str) -> bool {
+	param.starts_with("on-")
+		|| matches!(
+			param,
+			"font-family" | "font-style" | "tab-font-family" | "tab-font-style" | "saved-params" | "title" | "icon" | "image" | "macro" | "menu"
+				| "left" | "right" | "text" | "command" | "group" | "style" | "tabs" | "current-tab" | "name" | "map-to"
+		)
+}
+
+// an input command starting with ! puts the rest in the box as editable text instead of prefixing what's typed
+pub fn input_prompt(command: &str) -> &str {
+	command.strip_prefix('!').unwrap_or("")
+}
+
+fn dm_quote(v: &str) -> String {
+	format!("\"{}\"", v.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n").replace('\t', "\\t"))
+}
+
+// one param as winget answers it: live state, then the skin, then the type's default. booleans come back true/false
+pub fn param(c: &Control, p: &str, live: Live) -> Option<String> {
+	let default = params_of(c.kind()).into_iter().find(|(name, _)| *name == p).map(|(_, d)| d);
+	let value = live(c, p).or_else(|| c.get(p).map(str::to_owned)).or_else(|| default.map(str::to_owned))?;
+	Some(if matches!(default, Some("true" | "false")) { matches!(value.as_str(), "true" | "1").to_string() } else { value })
+}
+
+pub fn star(c: &Control, live: Live) -> Vec<(&'static str, String)> {
+	params_of(c.kind())
+		.into_iter()
+		.map(|(p, _)| {
+			let value = param(c, p, live).unwrap_or_default();
+			(p, if is_text(p) { dm_quote(&value) } else { value })
+		})
+		.collect()
+}
+
+impl Skin {
+	pub fn winget(&self, ids: &str, props: &str, live: Live) -> String {
 		let ids: Vec<&str> = ids.split([';', ',']).filter(|s| !s.is_empty()).collect();
 		let props: Vec<&str> = props.split([';', ',']).filter(|s| !s.is_empty()).collect();
-		let value = |c: &Control, p: &str| live(c, p).or_else(|| c.props.get(p).cloned());
-		match (ids.as_slice(), props.as_slice()) {
-			([id], [p]) if !id.contains('*') && *p != "*" => self.find(id).and_then(|c| value(c, p)).unwrap_or_default(),
-			([id], ps) if !id.contains('*') => {
-				let Some(c) = self.find(id) else { return String::new() };
-				let ps: Vec<String> = if ps == ["*"] { c.props.keys().filter(|k| *k != "type").cloned().collect() } else { ps.iter().map(|p| p.to_string()).collect() };
-				ps.iter().filter_map(|p| Some(format!("{p}={}", url_encode(&value(c, p)?)))).collect::<Vec<_>>().join(";")
+		let pairs = |c: &Control| -> Vec<(String, String)> {
+			if props == ["*"] {
+				star(c, live).into_iter().map(|(p, v)| (p.to_owned(), v)).collect()
+			} else {
+				props.iter().filter_map(|p| Some((p.to_string(), param(c, p, live)?))).collect()
 			}
+		};
+		match (ids.as_slice(), props.as_slice()) {
+			([id], [p]) if !id.contains('*') && *p != "*" => self.find(id).and_then(|c| param(c, p, live)).unwrap_or_default(),
+			([id], _) if !id.contains('*') => {
+				let Some(c) = self.find(id) else { return String::new() };
+				pairs(c).iter().map(|(p, v)| format!("{p}={}", url_encode(v))).collect::<Vec<_>>().join(";")
+			}
+			// tgstation indexes these keys: "mainwindow.split.size", "default.say.command"
 			_ => ids
 				.iter()
 				.flat_map(|id| match id.strip_suffix(".*") {
-					Some(window) => self.controls.iter().filter(|c| c.window == window).collect::<Vec<_>>(),
-					None => self.find(id).into_iter().collect(),
+					Some(window) => self.controls.iter().filter(|c| c.window == window && !c.id.is_empty()).map(|c| (c.name(), c)).collect::<Vec<_>>(),
+					None => self.find(id).map(|c| (id.to_string(), c)).into_iter().collect(),
 				})
-				.flat_map(|c| props.iter().filter_map(move |p| Some(format!("{}.{p}={}", c.id, url_encode(&value(c, p)?)))))
+				.flat_map(|(key, c)| pairs(c).into_iter().map(move |(p, v)| format!("{key}.{p}={}", url_encode(&v))))
 				.collect::<Vec<_>>()
 				.join(";"),
 		}
 	}
 
-	// winget "set.*" with property "*": every named element under it, values as IString::Format writes them.
-	// stock leaves out elements with no id
-	pub fn winget_all(&self, window: &str) -> Vec<(String, String)> {
-		let quoted = |v: &str| format!("\"{}\"", v.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n").replace('\t', "\\t"));
+	// winget "set.*" with property "*" from a page. stock leaves out elements with no id
+	pub fn winget_all(&self, window: &str, live: Live) -> Vec<(String, String)> {
 		let named = self.controls.iter().filter(|c| c.window == window && c.id != c.window).filter_map(|c| Some((c, c.id.rsplit('.').next().filter(|id| !id.is_empty())?)));
-		named.flat_map(|(c, id)| {
-			let get = |k: &str| c.get(k).unwrap_or_default();
-			let fields: Vec<(String, String)> = if c.kind() == "MACRO" {
-				let flag = |k: &str| c.flag(k, false).to_string();
-				vec![("name".into(), quoted(get("name"))), ("command".into(), quoted(get("command"))), ("is-disabled".into(), flag("is-disabled")),
-					("map-to".into(), quoted(get("map-to"))), ("pass-through".into(), flag("pass-through"))]
-			} else {
-				c.props.iter().filter(|(k, _)| *k != "type").map(|(k, v)| (k.clone(), if matches!(v.as_str(), "true" | "false") || v.parse::<f64>().is_ok() { v.clone() } else { quoted(v) })).collect()
-			};
-			fields.into_iter().map(move |(k, v)| (format!("{window}.{id}.{k}"), v))
-		}).collect()
+		named.flat_map(|(c, id)| star(c, live).into_iter().map(move |(p, v)| (format!("{window}.{id}.{p}"), v))).collect()
 	}
 
 	// skin pos and size are physical pixels, egui rects are points
@@ -626,11 +867,140 @@ mod tests {
 	#[test]
 	fn lists_a_macro_set_the_way_tgui_reads_it() {
 		let skin = Skin::parse("macro \"default\"\n\telem\n\t\tname = \"F1\"\n\telem \"say\"\n\t\tname = \"1\"\n\t\tcommand = \"say \\\"hi\\\"\"\n");
-		let all: BTreeMap<_, _> = skin.winget_all("default").into_iter().collect();
-		assert_eq!(all.len(), 5);
+		let all: BTreeMap<_, _> = skin.winget_all("default", &|_, _| None).into_iter().collect();
+		assert_eq!(all.len(), 6);
 		assert_eq!(all["default.say.name"], "\"1\"");
 		assert_eq!(all["default.say.command"], "\"say \\\"hi\\\"\"");
 		assert_eq!(all["default.say.map-to"], "\"\"");
 		assert_eq!(all["default.say.is-disabled"], "false");
+	}
+
+	#[test]
+	fn multi_control_winget_keys_match_what_tgstation_indexes() {
+		let mut skin = Skin::parse(
+			"macro \"default\"\n\telem\n\t\tname = \"F1\"\n\t\tcommand = \"x\"\nwindow \"mainwindow\"\n\telem \"mainwindow\"\n\t\ttype = MAIN\n\t\tsize = 640x480\n\telem \"split\"\n\t\ttype = CHILD\n\t\tsize = 640x480\nwindow \"mapwindow\"\n\telem \"mapwindow\"\n\t\ttype = MAIN\n\t\tsize = 320x480\n\t\tis-pane = true\n",
+		);
+		let none = |_: &Control, _: &str| None;
+		let sizes: BTreeMap<_, _> = params(&skin.winget("mainwindow.split;mapwindow", "size", &none), true).into_iter().collect();
+		assert_eq!(sizes["mainwindow.split.size"], "640x480");
+		assert_eq!(sizes["mapwindow.size"], "320x480");
+
+		skin.winset("default-[0x6000001]", vec![("parent".into(), "default".into()), ("name".into(), "W".into()), ("command".into(), "north".into())]);
+		let macros = params(&skin.winget("default.*", "command", &none), true);
+		assert_eq!(macros, vec![("default.default-[0x6000001].command".into(), "north".into())]);
+	}
+
+	// expected strings are Dream Seeker's answers from seeker-mcp's ds-skin1 capture, for the same .dmf controls
+	#[test]
+	fn star_matches_what_stock_answered() {
+		let skin = Skin::parse(
+			"window \"mainwindow\"\n\telem \"mainwindow\"\n\t\ttype = MAIN\n\telem \"split\"\n\t\ttype = CHILD\n\t\tpos = 0,0\n\t\tsize = 800x570\n\t\tanchor1 = 0,0\n\t\tanchor2 = 100,100\n\t\tleft = \"mappane\"\n\t\tright = \"sidepane\"\n\t\tis-vert = true\n\t\tsplitter = 60\nwindow \"mappane\"\n\telem \"mappane\"\n\t\ttype = MAIN\n\t\tis-pane = true\n\telem \"map\"\n\t\ttype = MAP\n\t\tpos = 0,0\n\t\tsize = 480x520\n\t\tanchor1 = 0,0\n\t\tanchor2 = 100,100\n\t\tis-default = true\n\t\ton-show = \"skin-ping \\\"map shown\\\"\"\n",
+		);
+		let live = |c: &Control, p: &str| match (c.id.as_str(), p) {
+			("map", "size") => Some("478x520".to_owned()),
+			("map", "view-size") => Some("478x478".to_owned()),
+			_ => None,
+		};
+		assert_eq!(
+			skin.winget("map", "*", &live),
+			"runtime=false;type=MAP;pos=0%2c0;size=478x520;anchor1=0%2c0;anchor2=100%2c100;font-family=%22%22;font-size=0;font-style=%22%22;text-color=none;background-color=none;is-visible=true;is-disabled=false;is-transparent=false;is-default=true;border=none;drop-zone=true;right-click=false;saved-params=%22zoom%3bletterbox%3bzoom-mode%22;on-size=%22%22;flash=0;icon-size=0;text-mode=false;letterbox=true;zoom=0;zoom-mode=normal;view-size=478x478;on-show=%22skin-ping+%5c%22map+shown%5c%22%22;on-hide=%22%22;style=%22%22"
+		);
+		assert_eq!(
+			skin.winget("split", "*", &live),
+			"runtime=false;type=CHILD;pos=0%2c0;size=800x570;anchor1=0%2c0;anchor2=100%2c100;font-family=%22%22;font-size=0;font-style=%22%22;text-color=%23000000;background-color=none;is-visible=true;is-disabled=false;is-transparent=false;is-default=false;border=none;drop-zone=false;right-click=false;saved-params=%22splitter%22;on-size=%22%22;flash=0;left=%22mappane%22;right=%22sidepane%22;is-vert=true;splitter=60;show-splitter=true;lock=none"
+		);
+	}
+
+	// Monkestation's input bar and say/me buttons, straight from its skin.dmf
+	#[test]
+	fn say_and_me_buttons_switch_the_input_prompt() {
+		let skin = std::cell::RefCell::new(Skin::parse(
+			r#"window "inputwindow"
+	elem "input"
+		type = INPUT
+		is-default = true
+window "inputbuttons"
+	elem "saybutton"
+		type = BUTTON
+		command = ".winset \"saybutton.is-checked=true ? input.command=\"!say \\\"\" : input.command=\"\"saybutton.is-checked=true ? mebutton.is-checked=false\"\"saybutton.is-checked=true ? oocbutton.is-checked=false\""
+		button-type = pushbox
+	elem "mebutton"
+		type = BUTTON
+		command = ".winset \"mebutton.is-checked=true ? input.command=\"!me \\\"\" : input.command=\"\"mebutton.is-checked=true ? saybutton.is-checked=false\"\"mebutton.is-checked=true ? oocbutton.is-checked=false\""
+		button-type = pushbox
+"#,
+		));
+		let click = |button: &str| {
+			skin.borrow_mut().press(button);
+			let command = skin.borrow().find(button).and_then(|c| c.get("command")).unwrap_or_default().to_owned();
+			let script = command.strip_prefix(".winset \"").and_then(|s| s.strip_suffix('"')).unwrap_or_default().to_owned();
+			let current = |key: &str| {
+				let (id, prop) = key.rsplit_once('.').unwrap_or_default();
+				skin.borrow().find(id).and_then(|c| c.get(prop)).unwrap_or_default().to_owned()
+			};
+			run_winset(&script, false, &current, &mut |key, value| {
+				let (id, prop) = key.rsplit_once('.').unwrap_or_default();
+				skin.borrow_mut().winset(id, vec![(prop.to_owned(), value)]);
+			});
+		};
+		let state = || {
+			let skin = skin.borrow();
+			let get = |id: &str, p: &str| skin.find(id).and_then(|c| c.get(p)).unwrap_or_default().to_owned();
+			(get("saybutton", "is-checked"), get("mebutton", "is-checked"), get("input", "command"), get("input", "text"))
+		};
+
+		click("saybutton");
+		assert_eq!(state(), ("true".into(), "false".into(), "!say \"".into(), "say \"".into()));
+		click("mebutton");
+		assert_eq!(state(), ("false".into(), "true".into(), "!me \"".into(), "me \"".into()));
+		click("mebutton");
+		assert_eq!(state(), ("false".into(), "false".into(), "".into(), "".into()));
+	}
+
+	#[test]
+	fn unquoted_values_run_to_the_semicolon_outside_conditionals() {
+		let run = |text: &str, url: bool| {
+			let mut out = Vec::new();
+			run_winset(text, url, &|_| "true".into(), &mut |k, v| out.push((k, v)));
+			out
+		};
+		let pairs = |list: &[(&str, &str)]| list.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<Vec<_>>();
+		assert_eq!(run("status.text=the floor", false), pairs(&[("status.text", "the floor")]));
+		assert_eq!(run("goldlabel.text=Gold: 5;hpbar.value=80", false), pairs(&[("goldlabel.text", "Gold: 5"), ("hpbar.value", "80")]));
+		assert_eq!(run("a.b=true c.d=0,30", false), pairs(&[("a.b", "true"), ("c.d", "0,30")]));
+		assert_eq!(run("input.focus=true ; input.text=t", true), pairs(&[("input.focus", "true"), ("input.text", "t")]));
+		assert_eq!(run("t.is-checked=true ? g.text=On x.y=1 : g.text=Off", false), pairs(&[("g.text", "On"), ("x.y", "1")]));
+	}
+
+	#[test]
+	fn colon_type_finds_the_default_control() {
+		let mut skin = Skin::parse("window \"w\"\n\telem \"small\"\n\t\ttype = MAP\n\telem \"main\"\n\t\ttype = MAP\n\t\tis-default = true\n");
+		// what the default macro set's Shift runs: .winset :map.right-click=true
+		skin.winset("", vec![(":map.right-click".into(), "true".into())]);
+		assert_eq!(skin.find("main").and_then(|c| c.get("right-click")), Some("true"));
+		assert_eq!(skin.exists(":map"), "MAP");
+	}
+
+	#[test]
+	fn a_macro_set_exists_once_a_window_uses_it() {
+		let mut skin = Skin::parse("macro \"default\"\n\telem \"k\"\n\t\tname = \"F\"\nmacro \"alt\"\n\telem \"a\"\n\t\tname = \"F\"\nwindow \"mainwindow\"\n\telem \"mainwindow\"\n\t\ttype = MAIN\n\t\tmacro = \"default\"\n");
+		assert_eq!((skin.exists("default"), skin.exists("alt"), skin.exists("default.k")), ("MACRO", "", "MACRO"));
+		skin.winset("mainwindow", vec![("macro".into(), "alt".into())]);
+		assert_eq!(skin.exists("alt"), "MACRO");
+	}
+
+	#[test]
+	fn winclone_copies_the_skin_file_window_like_create_popup_uses_it() {
+		let mut skin = Skin::parse("window \"popupwindow\"\n\telem \"popupwindow\"\n\t\ttype = MAIN\n\t\tsize = 120x120\n\t\tis-visible = false\n");
+		let file = skin.controls.clone();
+		skin.winset("popupwindow", vec![("size".into(), "999x999".into())]);
+		skin.winclone(&file, "popupwindow", "camera");
+		skin.winset("camera", vec![("size".into(), "576x576".into()), ("is-visible".into(), "true".into())]);
+		skin.winset("camera_map", vec![("parent".into(), "camera".into()), ("type".into(), "map".into())]);
+
+		let none = |_: &Control, _: &str| None;
+		assert_eq!(skin.winget("camera", "size;is-visible", &none), "size=576x576;is-visible=true");
+		assert_eq!(skin.find("camera_map").map(|c| (c.window.as_str(), c.kind())), Some(("camera", "MAP")));
+		assert_eq!(skin.winget("popupwindow", "size", &none), "999x999");
 	}
 }

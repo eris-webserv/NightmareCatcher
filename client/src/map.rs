@@ -858,6 +858,10 @@ impl Map {
 		}
 	}
 
+	pub fn drawn(&self, key: &str) -> Option<Rect> {
+		self.panes.get(key)?.drawn
+	}
+
 	pub fn aspect(&self) -> Option<f32> {
 		self.panes.get(&self.main)?.blit.map(|b| b.size[0] / b.size[1]).filter(|a| a.is_finite() && *a > 0.0)
 	}

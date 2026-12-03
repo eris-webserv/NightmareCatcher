@@ -25,6 +25,7 @@ pub struct Screen {
 	hover: Option<crate::status::Hover>,
 	open_windows: std::collections::BTreeSet<String>,
 	focus_next: Option<egui::Id>,
+	focused: Option<String>,
 	menu: Option<crate::game::Menu>,
 	menu_gen: u64,
 	cursor_textures: BTreeMap<u32, (egui::TextureHandle, [f32; 2])>,
@@ -109,6 +110,12 @@ fn chrome(border: bool) -> egui::Frame {
 // where a window's content sits inside its frame, which is what pos points at
 fn inset(titlebar: bool) -> egui::Vec2 {
 	if titlebar { egui::vec2(BORDER, BORDER + BAR) } else { egui::Vec2::ZERO }
+}
+
+fn cursor_to_end(ctx: &egui::Context, id: egui::Id, text: &str) {
+	let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
+	state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(text.chars().count()))));
+	egui::TextEdit::store_state(ctx, id, state);
 }
 
 // skin font-size is points, which windows renders at pt * dpi / 72, i.e. pt * 4/3 egui points
@@ -230,6 +237,7 @@ impl Screen {
 			hover: None,
 			open_windows: Default::default(),
 			focus_next: None,
+			focused: None,
 			menu: None,
 			menu_gen: 0,
 			cursor_textures: BTreeMap::new(),
@@ -438,12 +446,14 @@ impl Screen {
 		}
 		let docs = self.pages.docs.lock().clone();
 		*self.pages.pointer.lock() = ui.ctx().pointer_latest_pos();
+		*self.pages.screen.lock() = ui.ctx().input(|i| i.viewport().monitor_size).map(|s| s * ui.ctx().pixels_per_point());
 		let mut maps = Vec::new();
 		self.controls(ui, &controls, &docs, &mut maps);
 		let mut shown = controls;
 		shown.extend(self.windows(ui.ctx(), &main, &docs, &mut maps));
 		self.hidden(ui.ctx(), (&main, area), &docs, &shown);
 		self.popups(ui.ctx(), &docs, &mut maps);
+		*self.pages.focus.lock() = self.focused.take().unwrap_or_default();
 		self.prompts(ui.ctx());
 		self.calls();
 		self.keys(ui.ctx(), &maps);
@@ -539,7 +549,11 @@ impl Screen {
 		nc_tracy::zone!("UI::skin controls");
 		for (control, rect) in controls {
 			if control.flag("focus", false) {
-				self.focus_next = Some(egui::Id::unique((if control.kind() == "MAP" { "map" } else { "browser" }, &control.id)));
+				self.focus_next = Some(match control.kind() {
+					"MAP" => egui::Id::unique(("map", &control.id)),
+					"INPUT" => ui.make_persistent_id(("input", &control.id)),
+					_ => egui::Id::unique(("browser", &control.id)),
+				});
 				if let Some(c) = self.pages.skin.lock().find_mut(&control.name()) {
 					c.props.remove("focus");
 				}
@@ -557,6 +571,9 @@ impl Screen {
 								ui.memory_mut(|m| m.request_focus(id));
 								self.focus_next = None;
 							}
+							if ui.memory(|m| m.has_focus(id)) {
+								self.focused = Some(control.name());
+							}
 						}
 					} else if let Some(bg) = bg {
 						ui.painter().rect_filled(*rect, 0.0, bg);
@@ -565,6 +582,9 @@ impl Screen {
 				"MAP" => {
 					let main = self.pages.skin.lock().default_of("MAP").is_none_or(|m| m.id == control.id && m.window == control.window);
 					self.map.show(ui, control, *rect, main);
+					if let Some(drawn) = self.map.drawn(&crate::map::key(control)) {
+						self.pages.views.lock().insert(control.id.clone(), drawn);
+					}
 					if self.show_fps && main {
 						self.map.fps(&crate::map::key(control), ui);
 					}
@@ -576,6 +596,7 @@ impl Screen {
 					if response.has_focus() {
 						let filter = egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true };
 						ui.memory_mut(|m| m.set_focus_lock_filter(response.id, filter));
+						self.focused = Some(control.name());
 					}
 					maps.push(response.id);
 					self.map_mouse(ui, control, &response);
@@ -593,28 +614,50 @@ impl Screen {
 				"INPUT" => {
 					let text = self.inputs.entry(control.id.clone()).or_default();
 					let id = ui.make_persistent_id(("input", &control.id));
+					// a winset changed it
+					let skin_text = control.get("text").unwrap_or_default();
+					if text != skin_text {
+						*text = skin_text.to_owned();
+						cursor_to_end(ui.ctx(), id, text);
+					}
+					if self.focus_next == Some(id) {
+						ui.memory_mut(|m| m.request_focus(id));
+						self.focus_next = None;
+					}
 					if ui.memory(|m| m.has_focus(id)) {
+						self.focused = Some(control.name());
 						self.typing = Some(crate::keyboard::Typing { text: !text.is_empty(), passive: control.flag("no-command", false) || control.flag("multi-line", false) });
 					}
 					let completes = !control.flag("no-command", false) && control.get("command").is_none_or(str::is_empty) && !text.trim().is_empty() && !text.trim_start().contains(char::is_whitespace);
 					if ui.memory(|m| m.has_focus(id)) && completes {
-						let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+						let state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
 						let at_end = state.cursor.char_range().is_some_and(|range| range.sorted_cursors()[1].index.0 == text.chars().count());
 						if at_end && !text.trim().is_empty() {
 							if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab)) {
 								let tabs = self.pages.verb_tabs.lock();
 								if let Some(completed) = crate::completion::verb(text, tabs.iter().flat_map(|(_, verbs)| verbs.iter().cloned())) {
 									*text = completed;
-									state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(text.chars().count()))));
-									egui::TextEdit::store_state(ui.ctx(), id, state);
+									cursor_to_end(ui.ctx(), id, text);
 								}
 							}
 						}
 					}
 					let edit = ui.put(*rect, egui::TextEdit::singleline(text).id(id).lock_focus(completes).desired_width(rect.width()));
-					if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-						let prefix = control.get("command").unwrap_or_default();
-						self.pages.command(&format!("{prefix}{}", std::mem::take(text)));
+					let command = control.get("command").unwrap_or_default();
+					let prompt = skin::input_prompt(command);
+					let submitted = (edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))).then(|| std::mem::replace(text, prompt.to_owned()));
+					if submitted.is_some() {
+						cursor_to_end(ui.ctx(), id, text);
+					}
+					// before the command, which may winset this input itself
+					if text != skin_text
+						&& let Some(c) = self.pages.skin.lock().find_mut(&control.name())
+					{
+						c.props.insert("text".into(), text.clone());
+					}
+					if let Some(submitted) = submitted {
+						let prefix = if command.starts_with('!') { "" } else { command };
+						self.pages.command(&format!("{prefix}{submitted}"));
 						edit.request_focus();
 					}
 				}
@@ -893,9 +936,12 @@ impl Screen {
 		job.halign = egui::Align::Center;
 		let galley = ui.fonts_mut(|f| f.layout_job(job));
 		painter.galley(rect.center() - egui::vec2(0.0, galley.size().y / 2.0), galley, fg);
-		if response.clicked()
-			&& let Some(command) = control.get("command").filter(|c| !c.is_empty())
-		{
+		if !response.clicked() {
+			return;
+		}
+		// before the command, which often reads is-checked back
+		self.pages.skin.lock().press(&control.name());
+		if let Some(command) = control.get("command").filter(|c| !c.is_empty()) {
 			self.pages.command(command);
 		}
 	}
@@ -1011,6 +1057,9 @@ impl Screen {
 					if let Some(browser) = self.browser(id) {
 						browser.open(&doc.file, doc.revision);
 						browser.show(ui, rect, egui::Id::unique(("browser", id)));
+					}
+					if ui.memory(|m| m.has_focus(egui::Id::unique(("browser", id)))) {
+						self.focused = Some(self.pages.skin.lock().find(id).map_or_else(|| id.clone(), skin::Control::name));
 					}
 					let children: Vec<(skin::Control, Rect)> = self
 						.pages

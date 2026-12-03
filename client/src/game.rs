@@ -87,6 +87,9 @@ pub struct Pages {
 	pub config: Mutex<BTreeMap<String, String>>,
 	pub placed: Mutex<BTreeMap<String, Rect>>,
 	pub pointer: Mutex<Option<egui::Pos2>>,
+	pub focus: Mutex<String>,
+	pub screen: Mutex<Option<egui::Vec2>>,
+	pub views: Mutex<BTreeMap<String, Rect>>,
 	pub interest: Mutex<nc_connection::mouse::Interest>,
 	pub pointers: Mutex<FastMap<u32, [(u8, u32); 3]>>,
 	pub client_pointer: Mutex<(u8, u32)>,
@@ -125,13 +128,21 @@ impl Pages {
 	}
 
 	fn live(&self, control: &skin::Control, prop: &str) -> Option<String> {
+		if prop == "focus" {
+			return Some(self.focus.lock().eq_ignore_ascii_case(&control.name()).to_string());
+		}
+		if matches!(prop, "screen-size" | "screen-pos") && control.kind() == "MAIN" && control.id == control.window && !control.flag("is-pane", false) {
+			return Some(self.global(prop));
+		}
 		let (rect, parent) = {
 			let placed = self.placed.lock();
 			(*placed.get(&control.id)?, placed.get(&control.window).copied())
 		};
 		let s = self.scale();
+		let size = |r: Rect| Some(format!("{}x{}", (r.width() * s).round(), (r.height() * s).round()));
 		match prop {
-			"size" | "view-size" | "outer-size" => Some(format!("{}x{}", (rect.width() * s).round(), (rect.height() * s).round())),
+			"view-size" => size(self.views.lock().get(&control.id).copied().unwrap_or(rect)),
+			"size" | "outer-size" | "inner-size" => size(rect),
 			"pos" if control.id == control.window && !control.flag("is-pane", false) => {
 				let at = self.frames.lock().get(&control.id)?.min.to_vec2() * s;
 				Some(format!("{},{}", at.x.round(), at.y.round()))
@@ -264,6 +275,10 @@ impl Pages {
 			"sound" => "true".into(),
 			"url" => format!("byond://{}", self.address),
 			"dpi" => "1".into(),
+			"focus" => self.focus.lock().clone(),
+			"macros" => self.skin.lock().macro_sets().join(";"),
+			"screen-size" => self.screen.lock().map(|s| format!("{}x{}", s.x.round(), s.y.round())).unwrap_or_default(),
+			"screen-pos" => "0,0".into(),
 			"num-lock" | "caps-lock" => "false".into(),
 			"windows" => {
 				let skin = self.skin.lock();
@@ -280,30 +295,7 @@ impl Pages {
 	}
 
 	pub fn winset_text(&self, control: &str, text: &str, url: bool) {
-		let (mut depth, mut skip) = (0u8, false);
-		for a in skin::assignments(text, url) {
-			if depth != 0 {
-				let was = skip;
-				if a.then != ' ' {
-					skip = !skip;
-					if a.then != ':' || {
-						depth += 1;
-						depth > 2
-					} {
-						(skip, depth) = (false, 0);
-					}
-				}
-				if was {
-					continue;
-				}
-			}
-			if a.then == '?' && !a.key.is_empty() {
-				let equal = self.current(control, &a.key) == a.value;
-				(depth, skip) = (1, equal == a.unequal);
-				continue;
-			}
-			self.winset(control, vec![(a.key, a.value)]);
-		}
+		skin::run_winset(text, url, &|key| self.current(control, key), &mut |key, value| self.winset(control, vec![(key, value)]));
 	}
 
 	fn current(&self, control: &str, key: &str) -> String {
@@ -578,15 +570,20 @@ impl Host for Pages {
 			return format!("{{{}}}", fields.join(","));
 		}
 		let skin = self.skin.lock();
+		let live = |c: &skin::Control, p: &str| self.live(c, p);
+		let object = |fields: Vec<(String, String)>| format!("{{{}}}", fields.iter().map(|(k, v)| format!("{}:{}", js_literal(k), js_literal(v))).collect::<Vec<_>>().join(","));
 		if let Some(window) = id.strip_suffix(".*") {
-			let fields: Vec<String> = skin.winget_all(window).iter().map(|(k, v)| format!("{}:{}", js_literal(k), js_literal(v))).collect();
-			return format!("{{{}}}", fields.join(","));
+			return object(skin.winget_all(window, &live));
 		}
 		let Some(control) = skin.find(id) else { return "{}".into() };
+		// pos and size stay plain text here, only a named one becomes {x,y}
+		if props == ["*"] {
+			return object(skin::star(control, &live).into_iter().map(|(p, v)| (p.to_owned(), v)).collect());
+		}
 		let fields: Vec<String> = props
 			.iter()
 			.map(|p| {
-				let value = self.live(control, p).or_else(|| control.get(p).map(str::to_owned)).unwrap_or_default();
+				let value = skin::param(control, p, &live).unwrap_or_default();
 				let sep = if *p == "pos" { ',' } else { 'x' };
 				let rendered = match skin::pair(Some(&value), sep) {
 					Some([x, y]) if matches!(*p, "pos" | "size" | "view-size" | "outer-size") => format!("{{x:{x},y:{y}}}"),
@@ -669,6 +666,7 @@ pub fn start(pages: Arc<Pages>, rx: mpsc::Receiver<Input>, resources: Resources,
 				unlisted: Vec::new(),
 				images: BTreeSet::new(),
 				images_at: usize::MAX,
+				skin_file: Vec::new(),
 				calls: FastMap::default(),
 				next_local: 0,
 				upload: None,
@@ -707,6 +705,9 @@ pub fn pages(sender: Sender, world: mpsc::Sender<Input>, address: String, ctx: e
 		config: Mutex::default(),
 		placed: Mutex::default(),
 		pointer: Mutex::default(),
+		focus: Mutex::default(),
+		screen: Mutex::default(),
+		views: Mutex::default(),
 		interest: Mutex::default(),
 		pointers: Mutex::default(),
 		client_pointer: Mutex::default(),
@@ -745,6 +746,7 @@ struct World {
 	unlisted: Vec<(String, u32)>,
 	images: BTreeSet<String>,
 	images_at: usize,
+	skin_file: Vec<skin::Control>,
 	calls: FastMap<u32, nc_connection::verbs::Call>,
 	next_local: u32,
 	upload: Option<Upload>,
@@ -1044,7 +1046,7 @@ impl Handler for World {
 	fn winget(&mut self, id: u32, ids: String, props: String, exists: bool) {
 		let p = &self.pages;
 		let answer = if exists {
-			p.skin.lock().find(&ids).map(|c| c.kind().to_owned()).unwrap_or_default()
+			p.skin.lock().exists(&ids).to_owned()
 		} else {
 			p.winget(&ids, &props)
 		};
@@ -1055,9 +1057,15 @@ impl Handler for World {
 		self.pages.winset(&window, vec![("is-visible".into(), show.to_string())]);
 	}
 
+	fn winclone(&mut self, template: String, name: String) {
+		self.pages.skin.lock().winclone(&self.skin_file, &template, &name);
+		self.pages.changed();
+	}
+
 	fn skin(&mut self, text: String) {
 		let p = &self.pages.clone();
 		*p.skin.lock() = Skin::parse(&text);
+		self.skin_file = p.skin.lock().controls.clone();
 		p.shown.lock().clear();
 		let browser = p.skin.lock().default_of("BROWSER").map(|c| c.id.clone());
 		p.shown("BROWSER", browser.is_some_and(|b| p.docs.lock().contains_key(&b)));
