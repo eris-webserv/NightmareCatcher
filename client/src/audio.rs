@@ -14,11 +14,13 @@ use nc_connection::sound::{MUTE, PAUSED, Sound, UPDATE};
 use nc_renderer::types::FastMap;
 use rodio::{
 	Decoder, DeviceTrait, Sink, Source,
+	buffer::SamplesBuffer,
 	cpal::{
 		self,
 		traits::{HostTrait, StreamTrait},
 	},
 	dynamic_mixer::{self, DynamicMixerController},
+	source::UniformSourceIterator,
 };
 
 const NONE: u32 = 0xFFFF;
@@ -131,12 +133,16 @@ fn spatial(position: Option<[f32; 4]>) -> [f32; 2] {
 }
 
 struct Panned<S: Source<Item = f32>> {
-	inner: rodio::source::UniformSourceIterator<S, f32>,
+	inner: S,
+	rate: u32,
 	gains: Arc<Gains>,
 	current: [f32; 2],
 	target: [f32; 2],
 	step: [f32; 2],
 	remaining: u8,
+	// counts samples, so the queue has to stay stereo.
+	// append() makes every sound stereo and rodio's idle filler is 512 zeros (even),
+	// so left and right never swap
 	side: usize,
 }
 
@@ -170,7 +176,7 @@ impl<S: Source<Item = f32>> Source for Panned<S> {
 		2
 	}
 	fn sample_rate(&self) -> u32 {
-		self.inner.sample_rate()
+		self.rate
 	}
 	fn total_duration(&self) -> Option<Duration> {
 		self.inner.total_duration()
@@ -179,7 +185,7 @@ impl<S: Source<Item = f32>> Source for Panned<S> {
 
 fn panned<S: Source<Item = f32>>(source: S, gains: Arc<Gains>, rate: u32) -> Panned<S> {
 	let current = gains.get();
-	Panned { inner: rodio::source::UniformSourceIterator::new(source, 2, rate), gains, current, target: current, step: [0.0; 2], remaining: 0, side: 0 }
+	Panned { inner: source, rate, gains, current, target: current, step: [0.0; 2], remaining: 0, side: 0 }
 }
 
 fn properties(sink: &Sink, gains: &Gains, sound: &Sound) {
@@ -195,6 +201,26 @@ fn properties(sink: &Sink, gains: &Gains, sound: &Sound) {
 	} else {
 		sink.play();
 	}
+}
+
+// the sink's queue reads each chunk's format from what was queued before it (idle filler is mono 44100), so convert to stereo at the device rate before it goes in
+fn append(sink: &Sink, source: impl Source<Item = f32> + Send + 'static, speed: f32, output_rate: u32) {
+	sink.append(UniformSourceIterator::<_, f32>::new(source.speed(speed), 2, output_rate));
+}
+
+// BYOND's rule: tiny sizes are ignored, -100..100 multiplies the file's own rate, anything bigger is Hz
+fn playback_speed(frequency: f32, rate: u32) -> f32 {
+	let size = frequency.abs();
+	if size < 0.0001 {
+		return 1.0;
+	}
+	if frequency >= 100.0 || frequency < -100.0 { size / rate as f32 } else { size }
+}
+
+// a frame is one sample per channel, so reverse frames and leave the order inside each one alone or left and right swap
+fn reversed(samples: Vec<f32>, channels: u16, rate: u32) -> SamplesBuffer<f32> {
+	let frames: Vec<f32> = samples.chunks_exact(usize::from(channels)).rev().flatten().copied().collect();
+	SamplesBuffer::new(channels, rate, frames)
 }
 
 impl Audio {
@@ -278,15 +304,71 @@ impl Audio {
 		}
 		let (sink, gains) = &self.channels[&channel];
 		properties(sink, gains, &sound);
-		if sound.frequency != 0.0 {
-			let f = sound.frequency.abs();
-			sink.set_speed(if f > 100.0 { f / rate as f32 } else { f });
-		}
-		if sound.repeat {
-			sink.append(Decoder::new_looped(Cursor::new(bytes)).map_err(|e| e.to_string())?.convert_samples::<f32>());
+		let speed = playback_speed(sound.frequency, rate);
+		if sound.frequency <= -0.0001 {
+			let channels = decoder.channels();
+			// whole file in memory, about 353 KB per second of 44100 Hz stereo f32, fine for the short effects games play backwards
+			let samples: Vec<f32> = decoder.convert_samples::<f32>().collect();
+			let buffer = reversed(samples, channels, rate);
+			if sound.repeat {
+				append(sink, buffer.repeat_infinite(), speed, output_rate);
+			} else {
+				append(sink, buffer, speed, output_rate);
+			}
+		} else if sound.repeat {
+			append(sink, Decoder::new_looped(Cursor::new(bytes)).map_err(|e| e.to_string())?.convert_samples::<f32>(), speed, output_rate);
 		} else {
-			sink.append(decoder.convert_samples::<f32>());
+			append(sink, decoder.convert_samples::<f32>(), speed, output_rate);
 		}
 		Ok(())
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use std::sync::Arc;
+
+	use rodio::{Sink, buffer::SamplesBuffer};
+
+	use super::{Gains, append, panned, playback_speed, reversed};
+
+	#[test]
+	fn negative_frequency_plays_backwards() {
+		let marker = -0.5;
+		let frames = 1000;
+		let input: Vec<f32> = (1..=frames).flat_map(|i| [i as f32 / frames as f32, marker]).collect();
+		let out: Vec<f32> = reversed(input.clone(), 2, 44100).collect();
+		assert_eq!(out.len(), input.len());
+		assert_eq!(out[0], input[input.len() - 2], "first frame should hold the last input frame's left value");
+		let left: Vec<f32> = out.iter().step_by(2).copied().collect();
+		assert!(left.windows(2).all(|w| w[0] > w[1]), "left values should fall");
+		assert!(out.iter().skip(1).step_by(2).all(|&r| r == marker), "marker should stay on the right channel");
+	}
+
+	#[test]
+	fn frequency_edges() {
+		assert_eq!(playback_speed(100.0, 44100), 100.0 / 44100.0);
+		assert_eq!(playback_speed(99.9, 44100), 99.9);
+		assert_eq!(playback_speed(-100.0, 44100), 100.0);
+		assert_eq!(playback_speed(-100.1, 44100), 100.1 / 44100.0);
+		assert_eq!(playback_speed(0.00005, 44100), 1.0);
+	}
+
+	#[test]
+	fn first_samples_play_at_the_file_rate() {
+		// every sample is nonzero so the start and end of the sound are easy to find
+		let ramp: Vec<f32> = (1..=3200).map(|i| i as f32 / 3200.0).collect();
+		let (sink, queue) = Sink::new_idle();
+		let gains: Arc<Gains> = Arc::default();
+		gains.set([1.0, 1.0]);
+		let mut out = panned(queue, gains, 48000);
+		append(&sink, SamplesBuffer::new(1, 32000, ramp.clone()), 1.0, 48000);
+		let left: Vec<f32> = out.by_ref().take(2 * 6000).step_by(2).collect();
+		let start = left.iter().position(|&s| s != 0.0).expect("sound is audible");
+		let end = left.iter().rposition(|&s| s != 0.0).expect("sound is audible");
+		let length = end + 1 - start;
+		assert!(length.abs_diff(4800) <= 1, "sound lasted {length} frames, wanted 4800");
+		let reached = left[start..].iter().position(|&s| s >= ramp[512]).expect("ramp reaches frame 512");
+		assert!(reached.abs_diff(768) <= 2, "input frame 512 reached after {reached} frames, wanted 768");
 	}
 }
