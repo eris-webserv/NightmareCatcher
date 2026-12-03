@@ -295,11 +295,15 @@ impl eframe::App for App {
 		if let Some(time) = &mut input.time { *time += started.elapsed().as_secs_f64(); }
 	}
 
+	// eframe still calls this while minimized, and the webview copy waits on a flush
+	fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
+		if let Some(device) = &self.device { device.flush(); }
+	}
+
 	fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
 		#[cfg(feature = "tracy")]
 		self.frame_capture.begin(ui.ctx());
 		nc_tracy::zone!("App::ui");
-		if let Some(device) = &self.device { device.flush(); }
 		self.drain();
 		if let Some(to) = self.screen.as_ref().and_then(|s| s.pages.redirect.lock().take()) {
 			self.address = to;

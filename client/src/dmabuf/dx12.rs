@@ -1,4 +1,5 @@
-use eframe::{egui_wgpu, wgpu};
+use std::time::Duration;
+use eframe::{egui, egui_wgpu, wgpu};
 use wgpu::hal::{self, api::Dx12};
 use windows::Win32::{Foundation::HANDLE, Graphics::{Direct3D12::{ID3D12Resource, D3D12_RESOURCE_DIMENSION_TEXTURE2D}, Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM}}};
 
@@ -17,7 +18,7 @@ pub fn luid(adapter: &wgpu::Adapter) -> Option<String> {
 }
 
 // CEF takes the texture back once the paint callback returns, so the copy has to finish before we do
-pub fn copy(device: &wgpu::Device, queue: &wgpu::Queue, frame: &nc_webview::Dmabuf<'_>) -> Result<wgpu::Texture, String> {
+pub fn copy(device: &wgpu::Device, work: &crate::submission::Queue, ctx: &egui::Context, frame: &nc_webview::Dmabuf<'_>) -> Result<Option<wgpu::Texture>, String> {
     nc_tracy::zone!("WebView DX12 import and copy");
     use std::os::windows::io::AsRawHandle;
     let plane = frame.planes.first().ok_or("missing shared texture")?;
@@ -51,9 +52,11 @@ pub fn copy(device: &wgpu::Device, queue: &wgpu::Queue, frame: &nc_webview::Dmab
         wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All }, extent);
     // hand it back in D3D12 COMMON, which is what CEF's D3D11 side expects
     encoder.transition_resources(std::iter::empty(), std::iter::once(wgpu::TextureTransition { texture: &source, selector: None, state: wgpu::TextureUses::PRESENT }));
-    let index = queue.submit([encoder.finish()]);
-    let waited = device.poll(wgpu::PollType::Wait { submission_index: Some(index), timeout: None });
-    let error = pollster::block_on(scope.pop());
-    waited.map_err(|e| format!("waiting for the webview copy: {e}"))?;
-    match error { Some(error) => Err(format!("copying CEF's shared texture: {error}")), None => Ok(texture) }
+    let commands = encoder.finish();
+    // error scopes are per thread, so check before the UI thread takes the buffer
+    if let Some(error) = pollster::block_on(scope.pop()) { return Err(format!("copying CEF's shared texture: {error}")); }
+    // only the UI thread submits, since a submit during a surface reconfigure makes wgpu fail it. a stalled UI drops the frame instead of failing for good
+    let Some(index) = work.hand_off(commands, ctx).wait(Duration::from_secs(1)) else { return Ok(None) };
+    device.poll(wgpu::PollType::Wait { submission_index: Some(index), timeout: None }).map_err(|e| format!("waiting for the webview copy: {e}"))?;
+    Ok(Some(texture))
 }

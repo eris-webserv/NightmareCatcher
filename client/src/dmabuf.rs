@@ -19,7 +19,7 @@ pub const MOD_INVALID: u64 = 0x00ff_ffff_ffff_ffff;
 
 struct Common {
     state: egui_wgpu::RenderState,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     work: crate::submission::Queue,
     ctx: egui::Context,
     #[cfg(target_os = "linux")]
@@ -30,7 +30,7 @@ struct Common {
 pub struct Factory(Arc<Common>);
 impl Factory {
     pub fn new(state: egui_wgpu::RenderState, ctx: egui::Context) -> Self {
-        Self(Arc::new(Common { #[cfg(target_os = "linux")] work: crate::submission::Queue::install(&state), state, ctx, #[cfg(target_os = "linux")] bridge: Mutex::new(None) }))
+        Self(Arc::new(Common { #[cfg(any(target_os = "linux", windows))] work: crate::submission::Queue::install(&state), state, ctx, #[cfg(target_os = "linux")] bridge: Mutex::new(None) }))
     }
 }
 
@@ -72,7 +72,7 @@ impl Shared {
             #[cfg(windows)]
             {
                 let common = &self.common.0;
-                let texture = dx12::copy(&common.state.device, &common.state.queue, &frame)?;
+                let Some(texture) = dx12::copy(&common.state.device, &common.work, &common.ctx, &frame)? else { return Ok(()) };
                 {
                     let mut slot = if frame.popup { self.popup.lock() } else { self.view.lock() };
                     slot.texture = Some(texture);
