@@ -22,17 +22,33 @@ pub fn create(executable: &Path) -> io::Result<()> {
 
 #[cfg(windows)]
 pub fn create(executable: &Path) -> io::Result<()> {
+    let desktop = directories_next::UserDirs::new().and_then(|dirs| dirs.desktop_dir().map(Path::to_path_buf))
+        .ok_or_else(|| io::Error::other("no desktop folder configured"))?;
+    link(executable,&desktop.join("BYOLD.lnk"))
+}
+
+#[cfg(windows)]
+pub fn create_start_menu(executable: &Path) -> io::Result<()> {
+    use std::{ffi::OsString, os::windows::ffi::OsStringExt, path::PathBuf};
+    use windows::Win32::{System::Com::CoTaskMemFree, UI::Shell::{FOLDERID_Programs, KF_FLAG_DEFAULT, SHGetKnownFolderPath}};
+    let programs = unsafe {
+        let path = SHGetKnownFolderPath(&FOLDERID_Programs,KF_FLAG_DEFAULT,None).map_err(io::Error::other)?;
+        let owned = PathBuf::from(OsString::from_wide(path.as_wide()));
+        CoTaskMemFree(Some(path.0 as _)); owned
+    };
+    link(executable,&programs.join("BYOLD.lnk"))
+}
+
+#[cfg(windows)]
+fn link(executable: &Path, path: &Path) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows::{core::{Interface, PCWSTR, w}, Win32::{System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, IPersistFile, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, STGM_READ}, UI::Shell::{IShellLinkW, ShellLink}}};
     let run = || -> windows::core::Result<()> { unsafe {
         CoInitializeEx(None,COINIT_APARTMENTTHREADED).ok()?;
         struct Apartment; impl Drop for Apartment { fn drop(&mut self) { unsafe { CoUninitialize(); } } }
         let _apartment = Apartment;
-        let desktop = directories_next::UserDirs::new().and_then(|dirs| dirs.desktop_dir().map(Path::to_path_buf))
-            .ok_or_else(|| windows::core::Error::new(windows::core::HRESULT(0x80004005u32 as i32),"no desktop folder configured"))?;
-        let path = desktop.join("BYOLD.lnk");
         let wide = |path: &Path| path.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
-        let destination = wide(&path);
+        let destination = wide(path);
         let link: IShellLinkW = CoCreateInstance(&ShellLink,None,CLSCTX_INPROC_SERVER)?;
         let persistence: IPersistFile = link.cast()?;
         if path.exists() {

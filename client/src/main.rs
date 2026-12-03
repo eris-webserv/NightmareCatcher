@@ -1,3 +1,5 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod animation;
 mod app;
 mod audio;
@@ -108,6 +110,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 			Err(error) => eprintln!("[webview] interop device setup: {error}"),
 		}
 	}
+	#[allow(unused_mut)]
+	let mut adapter_luid = None;
+	#[cfg(windows)]
+	if settings.compositing == settings::Compositing::Dmabuf && matches!(settings.backend, settings::Backend::Auto | settings::Backend::Dx12) {
+		match dmabuf::setup() {
+			Ok(existing) => {
+				adapter_luid = dmabuf::luid(&existing.adapter);
+				wgpu_options.wgpu_setup = egui_wgpu::WgpuSetup::Existing(existing);
+			}
+			Err(error) => eprintln!("[webview] interop device setup: {error}"),
+		}
+	}
 	wgpu_options.surface.present_mode = if settings.vsync { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync };
 	let mut options = eframe::NativeOptions {
 		renderer: eframe::Renderer::Wgpu,
@@ -119,7 +133,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 			.with_min_inner_size([720.0, 480.0]),
 		..Default::default()
 	};
-	let cef = match nc_webview::Runtime::start(profile, settings.devtools_port(), false) {
+	let cef = match nc_webview::Runtime::start(profile, settings.devtools_port(), false, adapter_luid) {
 		Ok(cef) => cef,
 		Err(error) => {
 			options.viewport = options.viewport.with_title("nuh uh").with_inner_size([460.0, 104.0]).with_min_inner_size([460.0, 104.0]).with_resizable(false);

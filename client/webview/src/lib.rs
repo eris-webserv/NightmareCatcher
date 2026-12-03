@@ -37,7 +37,7 @@ pub trait Host: Send + Sync + 'static {
 pub fn subprocess() -> Option<i32> {
 	let _ = api_hash(sys::CEF_API_VERSION_LAST, 0);
 	let args = args::Args::new();
-	let mut app = bridge::Bridge::new(0, false);
+	let mut app = bridge::Bridge::new(0, false, None);
 	let code = execute_process(Some(args.as_main_args()), Some(&mut app), std::ptr::null_mut());
 	(code >= 0).then_some(code)
 }
@@ -53,7 +53,7 @@ pub enum StartupError {
 }
 
 impl Runtime {
-	pub fn start(profile: PathBuf, debug_port: u16, software: bool) -> Result<Self, StartupError> {
+	pub fn start(profile: PathBuf, debug_port: u16, software: bool, adapter_luid: Option<String>) -> Result<Self, StartupError> {
 		let _ = api_hash(sys::CEF_API_VERSION_LAST, 0);
 		std::fs::create_dir_all(&profile).map_err(|e| StartupError::Other(e.to_string()))?;
 		let lock = std::fs::File::options().read(true).write(true).create(true).truncate(false).open(profile.join("nc-profile.lock"))
@@ -74,7 +74,7 @@ impl Runtime {
 			log_file: path(profile.join("cef.log")),
 			..Default::default()
 		};
-		let mut app = bridge::Bridge::new(debug_port, software);
+		let mut app = bridge::Bridge::new(debug_port, software, adapter_luid);
 		if initialize(Some(args.as_main_args()), Some(&settings), Some(&mut app), std::ptr::null_mut()) != 1 {
 			let code = get_exit_code();
 			let busy = code == sys::cef_resultcode_t::CEF_RESULT_CODE_PROFILE_IN_USE as i32
@@ -109,8 +109,8 @@ pub struct Popup {
 
 #[cfg(unix)]
 pub struct DmabufPlane<'a> { pub fd: std::os::fd::BorrowedFd<'a>, pub stride: u32, pub offset: u64 }
-#[cfg(not(unix))]
-pub struct DmabufPlane<'a> { pub _lifetime: std::marker::PhantomData<&'a ()> }
+#[cfg(windows)]
+pub struct DmabufPlane<'a> { pub handle: std::os::windows::io::BorrowedHandle<'a> }
 
 pub struct Dmabuf<'a> {
     pub planes: Vec<DmabufPlane<'a>>,
@@ -429,6 +429,20 @@ wrap_render_handler! {
 				modifier: info.modifier, bgra: info.format == ColorType::BGRA_8888, popup: kind == PaintElementType::POPUP });
 			self.view.host.wake();
 		}
+		#[cfg(windows)]
+		fn on_accelerated_paint(&self, _browser: Option<&mut Browser>, kind: PaintElementType, _dirty: Option<&[cef::Rect]>, info: Option<&AcceleratedPaintInfo>) {
+			use std::os::windows::io::BorrowedHandle;
+			let (Some(sink), Some(info)) = (&self.view.sink, info) else { return };
+			if info.shared_texture_handle.is_null() || !matches!(info.format, ColorType::RGBA_8888 | ColorType::BGRA_8888) { return; }
+			let (size, visible) = (&info.extra.coded_size, &info.extra.visible_rect);
+			if size.width <= 0 || size.height <= 0 || visible.x < 0 || visible.y < 0 || visible.width <= 0 || visible.height <= 0
+				|| visible.x.saturating_add(visible.width) > size.width || visible.y.saturating_add(visible.height) > size.height { return; }
+			let planes = vec![DmabufPlane { handle: unsafe { BorrowedHandle::borrow_raw(info.shared_texture_handle) } }];
+			sink(Dmabuf { planes, coded: [size.width as u32, size.height as u32],
+				visible: [visible.x as u32, visible.y as u32, visible.width as u32, visible.height as u32],
+				modifier: 0, bgra: info.format == ColorType::BGRA_8888, popup: kind == PaintElementType::POPUP });
+			self.view.host.wake();
+		}
 		fn on_paint(&self, _browser: Option<&mut Browser>, kind: PaintElementType, dirty: Option<&[cef::Rect]>, buffer: *const u8, width: i32, height: i32) {
 			if buffer.is_null() || width <= 0 || height <= 0 || width > 8192 || height > 8192 {
 				return;
@@ -517,7 +531,7 @@ wrap_display_handler! {
 			self.view.host.wake();
 			1
 		}
-		fn on_cursor_change(&self, _browser: Option<&mut Browser>, _cursor: std::os::raw::c_ulong, kind: CursorType, custom: Option<&CursorInfo>) -> i32 {
+		fn on_cursor_change(&self, _browser: Option<&mut Browser>, _cursor: cef::CursorHandle, kind: CursorType, custom: Option<&CursorInfo>) -> i32 {
 			*self.view.cursor.lock() = kind;
 			if let Some(info) = custom.filter(|i| kind == CursorType::CUSTOM && !i.buffer.is_null() && i.size.width > 0 && i.size.height > 0 && i.size.width <= 256 && i.size.height <= 256) {
 				let size = [info.size.width as usize, info.size.height as usize];
@@ -962,7 +976,7 @@ impl WebView {
 			evaluations: AtomicU32::new(0),
 		});
 		let mut client = Client_::new(view.clone());
-		let info = WindowInfo { shared_texture_enabled: shared, ..WindowInfo::default().set_as_windowless(0) };
+		let info = WindowInfo { shared_texture_enabled: shared, ..WindowInfo::default().set_as_windowless(Default::default()) };
 		let settings = BrowserSettings { windowless_frame_rate: fps.clamp(1, 240) as i32, background_color: background, ..Default::default() };
 		if browser_host_create_browser(Some(&info), Some(&mut client), Some(&"about:blank".into()), Some(&settings), None, None) != 1 {
 			return Err("CEF could not create a browser".into());

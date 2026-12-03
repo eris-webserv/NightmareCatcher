@@ -16,28 +16,6 @@ pub struct Credentials {
 
 fn invalid() -> io::Error { io::Error::new(io::ErrorKind::InvalidData, "Invalid client credential handoff.") }
 
-pub fn device_identity() -> [u8; 16] {
-    match machine_id() {
-        Ok(id) if !id.trim().is_empty() => md5::compute(format!("nightmarecatcher:{}", id.trim())).0,
-        _ => *b"WhereIsMySystemd",
-    }
-}
-
-#[cfg(windows)]
-fn machine_id() -> io::Result<String> {
-    use windows::{core::w, Win32::System::Registry::*};
-    let mut buffer = [0u16; 64];
-    let mut length = size_of_val(&buffer) as u32;
-    unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, w!("SOFTWARE\\Microsoft\\Cryptography"), w!("MachineGuid"),
-        RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY, None, Some(buffer.as_mut_ptr().cast()), Some(&mut length)) }.ok()?;
-    Ok(String::from_utf16_lossy(&buffer[..(length as usize / 2).saturating_sub(1)]))
-}
-
-#[cfg(not(windows))]
-fn machine_id() -> io::Result<String> {
-    std::fs::read_to_string("/etc/machine-id").or_else(|_| std::fs::read_to_string("/var/lib/dbus/machine-id"))
-}
-
 impl Credentials {
     pub fn write_to(&self, mut output: impl Write) -> io::Result<()> {
         if self.key.is_empty() || self.key.len() > KEY_LIMIT || self.address.port() == 0 || self.passport.len() > 65536 || self.passport.contains(&0)

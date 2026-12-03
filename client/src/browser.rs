@@ -82,12 +82,13 @@ fn flags(input: &egui::InputState) -> u32 {
 	]
 	.into_iter()
 	.filter(|(on, _)| *on)
-	.fold(0, |all, (_, f)| all | f.0)
+	// cef's flag enums are i32 on windows and u32 on linux
+	.fold(0, |all, (_, f)| all | f.0 as u32)
 }
 
 impl Browser {
 	pub fn new(name: &str, host: Arc<dyn Host>, fps: u32, background: u32, factory: Option<&crate::dmabuf::Factory>) -> Result<Self, String> {
-		let gpu = factory.filter(|_| cfg!(target_os = "linux")).map(crate::dmabuf::Gpu::new);
+		let gpu = factory.filter(|_| cfg!(any(target_os = "linux", windows))).map(crate::dmabuf::Gpu::new);
 		let view = WebView::new(name, host, fps, background, gpu.as_ref().map(crate::dmabuf::Gpu::sink))?;
 		Ok(Self { view, texture: None, popup: None, gpu, cursor: None, held: Default::default(), revision: 0, opened: false, buttons: 0, last_move: None, wheel_remainder: egui::Vec2::ZERO, last: Default::default(), focused: false, shown: false })
 	}

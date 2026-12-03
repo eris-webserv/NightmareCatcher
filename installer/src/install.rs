@@ -17,7 +17,7 @@ fn owned_directory(path: &Path) -> io::Result<()> {
     fs::create_dir_all(path)
 }
 
-pub fn install(bytes: &[u8], root: &Path, shortcut: bool, fonts: Option<&Path>, mut progress: impl FnMut(f32, &str)) -> io::Result<Installed> {
+pub fn install(bytes: &[u8], root: &Path, shortcut: bool, start_menu: bool, fonts: Option<&Path>, mut progress: impl FnMut(f32, &str)) -> io::Result<Installed> {
     let manifest = manifest(bytes)?;
     if !root.is_absolute() { return Err(io::Error::other("choose an absolute installation folder")); }
     owned_directory(root)?;
@@ -92,6 +92,11 @@ pub fn install(bytes: &[u8], root: &Path, shortcut: bool, fonts: Option<&Path>, 
         replace(&temporary,&launcher)?;
         if shortcut { progress(0.99,"Creating desktop shortcut"); crate::shortcut::create(&launcher)
             .map_err(|error| io::Error::other(format!("BYOLD was installed, but its desktop shortcut failed: {error}")))?; }
+        #[cfg(windows)]
+        if start_menu { progress(0.99,"Creating Start Menu shortcut"); crate::shortcut::create_start_menu(&launcher)
+            .map_err(|error| io::Error::other(format!("BYOLD was installed, but its Start Menu shortcut failed: {error}")))?; }
+        #[cfg(not(windows))]
+        let _ = start_menu;
         progress(1.0,"Installed"); Ok(installed)
     })();
     if stage.exists() { let _ = fs::remove_dir_all(stage); }
@@ -108,10 +113,10 @@ fn replace(from: &Path, to: &Path) -> io::Result<()> {
     unsafe { MoveFileExW(PCWSTR(a.as_ptr()),PCWSTR(b.as_ptr()),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH) }.map_err(io::Error::other)
 }
 
-pub fn update(bytes: &[u8], root: &Path, shortcut: bool, fonts: Option<&Path>, uninstall_old: bool,
+pub fn update(bytes: &[u8], root: &Path, shortcut: bool, start_menu: bool, fonts: Option<&Path>, uninstall_old: bool,
     progress: impl FnMut(f32, &str)) -> io::Result<(Installed,Option<String>)> {
     let previous = Installed::load(root).ok();
-    let installed = install(bytes,root,shortcut,fonts,progress)?;
+    let installed = install(bytes,root,shortcut,start_menu,fonts,progress)?;
     let notice = previous.filter(|old| uninstall_old && old.directory != installed.directory)
         .and_then(|old| delete_version(root,&old.directory).err())
         .map(|error| format!("BYOLD was installed, but the old build could not be removed: {error}"));

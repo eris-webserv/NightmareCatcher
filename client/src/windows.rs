@@ -128,7 +128,7 @@ fn game_settings(app: &mut App, ctx: &egui::Context) {
 				ui.end_row();
 			}
 			GameTab::WebViews => {
-				if cfg!(target_os = "linux") {
+				if cfg!(any(target_os = "linux", windows)) {
 					ui.label("Compositing Method").on_hover_text("Applies on the next join.");
 					pick(ui, "compositing", &mut s.compositing, &crate::settings::Compositing::ALL);
 					ui.end_row();

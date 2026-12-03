@@ -58,7 +58,7 @@ wrap_browser_process_handler! {
 }
 
 wrap_app! {
-	pub struct Bridge { debug_port: u16, software: bool }
+	pub struct Bridge { debug_port: u16, software: bool, adapter_luid: Option<String> }
 	impl App {
 		fn on_register_custom_schemes(&self, registrar: Option<&mut SchemeRegistrar>) {
 			if let Some(registrar) = registrar {
@@ -75,6 +75,10 @@ wrap_app! {
 			}
 			if self.software {
 				command_line.append_switch(Some(&"disable-gpu".into()));
+			}
+			// keeps CEF's GPU process on the same adapter as ours, or OpenSharedHandle fails on two-GPU laptops
+			if let Some(luid) = &self.adapter_luid {
+				command_line.append_switch_with_value(Some(&"use-adapter-luid".into()), Some(&luid.as_str().into()));
 			}
 		}
 		fn browser_process_handler(&self) -> Option<BrowserProcessHandler> {

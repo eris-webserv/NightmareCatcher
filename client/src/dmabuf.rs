@@ -10,11 +10,16 @@ mod egl;
 mod vulkan;
 #[cfg(target_os = "linux")]
 pub use vulkan::setup;
+#[cfg(windows)]
+mod dx12;
+#[cfg(windows)]
+pub use dx12::{luid, setup};
 
 pub const MOD_INVALID: u64 = 0x00ff_ffff_ffff_ffff;
 
 struct Common {
     state: egui_wgpu::RenderState,
+    #[cfg(target_os = "linux")]
     work: crate::submission::Queue,
     ctx: egui::Context,
     #[cfg(target_os = "linux")]
@@ -25,8 +30,7 @@ struct Common {
 pub struct Factory(Arc<Common>);
 impl Factory {
     pub fn new(state: egui_wgpu::RenderState, ctx: egui::Context) -> Self {
-        let work = crate::submission::Queue::install(&state);
-        Self(Arc::new(Common { state, work, ctx, #[cfg(target_os = "linux")] bridge: Mutex::new(None) }))
+        Self(Arc::new(Common { #[cfg(target_os = "linux")] work: crate::submission::Queue::install(&state), state, ctx, #[cfg(target_os = "linux")] bridge: Mutex::new(None) }))
     }
 }
 
@@ -39,7 +43,9 @@ struct Shared {
     popup: Mutex<Slot>,
     failed: Mutex<Option<String>>,
     arrived: AtomicBool,
+    #[cfg(target_os = "linux")]
     view_stream: crate::submission::Stream,
+    #[cfg(target_os = "linux")]
     popup_stream: crate::submission::Stream,
 }
 impl Shared {
@@ -47,11 +53,11 @@ impl Shared {
         nc_tracy::zone!("WebView GPU frame receive");
         self.arrived.store(true, Ordering::Relaxed);
         if self.failed.lock().is_some() { return; }
-        let stream = if frame.popup { &self.popup_stream } else { &self.view_stream };
-        let Some(permit) = stream.reserve() else { return };
         let result = (|| -> Result<(), String> {
             #[cfg(target_os = "linux")]
             {
+                let stream = if frame.popup { &self.popup_stream } else { &self.view_stream };
+                let Some(permit) = stream.reserve() else { return Ok(()) };
                 let common = &self.common.0;
                 let mut bridge = common.bridge.lock();
                 if bridge.is_none() { *bridge = Some(egl::Bridge::new()?); }
@@ -63,7 +69,19 @@ impl Shared {
                 slot.serial += 1;
                 Ok(())
             }
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(windows)]
+            {
+                let common = &self.common.0;
+                let texture = dx12::copy(&common.state.device, &common.state.queue, &frame)?;
+                {
+                    let mut slot = if frame.popup { self.popup.lock() } else { self.view.lock() };
+                    slot.texture = Some(texture);
+                    slot.serial += 1;
+                }
+                common.ctx.request_repaint();
+                Ok(())
+            }
+            #[cfg(not(any(target_os = "linux", windows)))]
             { Err("accelerated webview transport isn't supported on this platform".into()) }
         })();
         match result {
@@ -79,7 +97,8 @@ impl Shared {
 pub struct Gpu { shared: Arc<Shared>, view: Shown, popup: Shown, since: Instant }
 impl Gpu {
     pub fn new(factory: &Factory) -> Self {
-        let shared = Arc::new(Shared { common: factory.clone(), view: Mutex::default(), popup: Mutex::default(), failed: Mutex::default(), arrived: AtomicBool::new(false), view_stream: factory.0.work.stream(3), popup_stream: factory.0.work.stream(3) });
+        let shared = Arc::new(Shared { common: factory.clone(), view: Mutex::default(), popup: Mutex::default(), failed: Mutex::default(), arrived: AtomicBool::new(false),
+            #[cfg(target_os = "linux")] view_stream: factory.0.work.stream(3), #[cfg(target_os = "linux")] popup_stream: factory.0.work.stream(3) });
         Self { shared, view: Shown::new(factory.0.state.clone()), popup: Shown::new(factory.0.state.clone()), since: Instant::now() }
     }
     pub fn sink(&self) -> nc_webview::Sink {

@@ -45,7 +45,44 @@ fn tee() -> std::io::Result<PathBuf> {
 	Ok(path)
 }
 
-#[cfg(not(unix))]
+// same idea as unix, but we only catch our own stderr here. cef children log to cef.log in the profile instead
+#[cfg(windows)]
+fn tee() -> std::io::Result<PathBuf> {
+	use std::mem::ManuallyDrop;
+	use std::os::windows::io::{FromRawHandle, IntoRawHandle, OwnedHandle};
+	use windows::Win32::{
+		Foundation::HANDLE,
+		System::Console::{GetStdHandle, STD_ERROR_HANDLE, SetStdHandle},
+	};
+	let directory = directory()?;
+	std::fs::create_dir_all(&directory)?;
+	let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(std::io::Error::other)?.as_secs();
+	let path = directory.join(format!("nc-{stamp}-{}.log", std::process::id()));
+	let mut file = std::fs::File::create(&path)?;
+	let (reader, writer) = std::io::pipe()?;
+	// a gui-subsystem process has no console, so this is usually null or invalid and we just skip the terminal
+	let mut terminal = unsafe { GetStdHandle(STD_ERROR_HANDLE) }
+		.ok()
+		.filter(|handle| !handle.is_invalid())
+		.map(|handle| ManuallyDrop::new(unsafe { std::fs::File::from_raw_handle(handle.0) }));
+	unsafe { SetStdHandle(STD_ERROR_HANDLE, HANDLE(OwnedHandle::from(writer).into_raw_handle())) }.map_err(std::io::Error::other)?;
+	let reader = std::io::BufReader::new(reader);
+	let started = std::time::Instant::now();
+	std::thread::Builder::new().name("session-log".into()).spawn(move || {
+		for line in reader.split(b'\n').map_while(Result::ok) {
+			if let Some(terminal) = terminal.as_mut() {
+				let _ = terminal.write_all(&line).and_then(|_| terminal.write_all(b"\n"));
+			}
+			let _ = write!(file, "[{:10.3}] ", started.elapsed().as_secs_f64())
+				.and_then(|_| file.write_all(&line))
+				.and_then(|_| file.write_all(b"\n"))
+				.and_then(|_| file.flush());
+		}
+	})?;
+	Ok(path)
+}
+
+#[cfg(not(any(unix, windows)))]
 fn tee() -> std::io::Result<PathBuf> {
 	Err(std::io::Error::other("not on this platform yet"))
 }

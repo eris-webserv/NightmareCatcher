@@ -32,4 +32,8 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 libc = "=0.2.190"
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows = { version = "0.54", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell", "Win32_Storage_FileSystem"] }
+windows = { version = "0.101", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell", "Win32_Storage_FileSystem"] }
+
+[build-dependencies]
+static_vcruntime = "3.0.0"
+winresource = "0.1.34"

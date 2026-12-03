@@ -41,3 +41,11 @@ x11rb = { version = "0.13", features = ["dri3"] }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client"] }
 
+[target.'cfg(windows)'.dependencies]
+pollster = "0.4"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Direct3D12", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_System_Console"] }
+
+[build-dependencies]
+static_vcruntime = "3.0.0"
+winresource = "0.1.34"
+

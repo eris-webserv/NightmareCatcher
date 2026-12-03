@@ -219,6 +219,92 @@ def build(args):
     print(f'Verified {appimage}\nClient: {manifest["client_version"]}\nHub: {manifest["hub_version"]}', flush=True)
 
 
+def build_windows(args):
+    if platform.machine().lower() not in ('amd64', 'x86_64'):
+        raise ValueError('Run this build on Windows x86_64.')
+    if args.sysroot:
+        raise ValueError('--sysroot is for Linux builds only.')
+    if not re.fullmatch(r'[A-Za-z0-9_.-]{1,128}', args.label) or args.label in ('.', '..'):
+        raise ValueError('Use a simple build label, not a path.')
+    env = dict(os.environ)
+    env.setdefault('CARGO_INCREMENTAL', '0')
+    # no --target on purpose: it makes the target path longer and cef-dll-sys's cmake build then hits the 260 char path limit
+    cargo = ['cargo', 'build', '--locked']
+    if args.offline:
+        cargo.append('--offline')
+    if args.release:
+        cargo.append('--release')
+    defaults = ['--no-default-features'] if args.no_default_features else []
+    run(*cargo, '-p', 'nightmarecatcher', *defaults,
+        *(['--features', args.features] if args.features else []), env=env)
+    hub_features = ','.join(filter(None, ['desktop', args.hub_features]))
+    run(*cargo, '-p', 'byold', '--bin', 'byold', *defaults, '--features', hub_features, env=env)
+    target_dir = Path(env.get('CARGO_TARGET_DIR', ROOT / 'target'))
+    if not target_dir.is_absolute():
+        target_dir = ROOT / target_dir
+    # cef-dll-sys drops the CEF runtime files next to the built exes
+    binaries = target_dir / ('release' if args.release else 'debug')
+    cef_sources = [binaries, *sorted((ROOT / 'libs/x86_64/cef').glob('*/cef_windows_x86_64'))]
+    required = ['libcef.dll', 'chrome_elf.dll', 'icudtl.dat', 'resources.pak', 'chrome_100_percent.pak',
+                'chrome_200_percent.pak', 'v8_context_snapshot.bin', 'locales']
+    optional = ['d3dcompiler_47.dll', 'dxcompiler.dll', 'dxil.dll', 'vk_swiftshader.dll', 'vk_swiftshader_icd.json',
+                'vulkan-1.dll', 'CREDITS.html', 'LICENSE.txt']
+    files = [(binaries / 'byold.exe', 'bin/byold.exe'), (binaries / 'nightmarecatcher.exe', 'client/nightmarecatcher.exe'),
+             (ROOT / 'hub/ui/ASSET-CREDITS.md', 'licenses/byold-icons.md'),
+             (ROOT / 'client/ui/ASSET-CREDITS.md', 'licenses/nightmarecatcher.md'),
+             (ROOT / 'client/ui/FONT-OUTLINE-LICENSE.txt', 'licenses/font-outline.txt'),
+             (ROOT / 'client/ui/NotoEmoji-OFL.txt', 'licenses/noto-emoji-ofl.txt')]
+    for name in required + optional:
+        source = next((folder / name for folder in cef_sources if (folder / name).exists()), None)
+        if source is None:
+            if name in required:
+                raise ValueError(f'Missing CEF runtime component {name} in {binaries}')
+            continue
+        if source.is_dir():
+            files += [(path, f'client/{name}/{path.relative_to(source).as_posix()}')
+                      for path in sorted(source.rglob('*')) if path.is_file()]
+        else:
+            files.append((source, f'client/{name}'))
+    libcef = next(source for source, destination in files if destination == 'client/libcef.dll')
+    # release builds don't get libcef.dll copied next to the exe, so let the loader find it on PATH
+    cef_env = dict(env, PATH=str(libcef.parent) + os.pathsep + env.get('PATH', ''))
+    client = binary_info(binaries / 'nightmarecatcher.exe', binaries, cef_env)
+    hub = binary_info(binaries / 'byold.exe', binaries, env)
+    flags = set(client['flags']) | set(hub['flags'])
+    manifest = dict(format=1, build=args.label, platform='windows', architecture='x86_64',
+                    client_version=client['version'], hub_version=hub['version'],
+                    client_build=client, hub_build=hub, variation='reference',
+                    debug='debug' in flags, tracy='tracy' in flags,
+                    hub='bin/byold.exe', client='client/nightmarecatcher.exe')
+    dist = ROOT / 'dist' / args.label
+    dist.mkdir(parents=True, exist_ok=True)
+    archive = dist / 'reference-windows-x86_64.zip'
+    temporary = archive.with_suffix('.zip.partial')
+    try:
+        with zipfile.ZipFile(temporary, 'w', zipfile.ZIP_DEFLATED, compresslevel=3) as zipped:
+            zipped.writestr('manifest.json', json.dumps(manifest, indent=2))
+            for source, destination in files:
+                zipped.write(source.resolve(strict=True), destination)
+        temporary.replace(archive)
+    finally:
+        temporary.unlink(missing_ok=True)
+    run(*cargo, '-p', 'adderall', '--bin', 'adderall', env=dict(env, ADDERALL_BUNDLE=str(archive)))
+    installer = dist / 'Adderall-windows-x86_64.exe'
+    shutil.copy2(binaries / 'adderall.exe', installer)
+    for exe in (binaries / 'byold.exe', binaries / 'nightmarecatcher.exe', installer):
+        if b'vcruntime140' in exe.read_bytes().lower():
+            raise ValueError(f'{exe.name} still imports the VC++ runtime DLL, a clean Windows would not have it')
+    embedded = json.loads(subprocess.run([str(installer), '--inspect'], capture_output=True, text=True,
+                                         check=True, timeout=30).stdout)
+    if (embedded['build'], embedded['client_version']) != (args.label, client['version']):
+        raise ValueError(f'{installer.name} did not embed this build\'s bundle')
+    (dist / 'SHA256SUMS').write_text(''.join(f'{digest(path)}  {path.name}\n' for path in (installer, archive)))
+    metadata = dict(manifest, installer_version=tomllib.loads((ROOT / 'installer/Cargo.toml').read_text())['package']['version'],
+                    cef_sha256=digest(libcef))
+    (dist / 'BUILD.json').write_text(json.dumps(metadata, indent=2) + '\n')
+    print(f'Built {installer}\nClient: {client["version"]}\nHub: {hub["version"]}', flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('label', help='output folder under dist/')
@@ -231,7 +317,7 @@ def main():
     parser.add_argument('--offline', action='store_true', help='require dependencies already in the Cargo cache')
     args = parser.parse_args()
     try:
-        build(args)
+        (build_windows if sys.platform == 'win32' else build)(args)
     except (ValueError, OSError, subprocess.CalledProcessError) as error:
         parser.exit(1, f'Build failed: {error}\n')
 

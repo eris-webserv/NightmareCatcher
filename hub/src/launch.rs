@@ -11,9 +11,10 @@ fn client_for(exe: &Path) -> io::Result<PathBuf> {
         return client.canonicalize().map_err(|_| io::Error::other("The active installation receipt points to a missing NightmareCatcher executable."));
     }
     let directory = exe.parent().ok_or_else(|| io::Error::other("Cannot locate the hub directory."))?;
-    let adjacent = directory.join("nightmarecatcher");
+    let name = format!("nightmarecatcher{}", std::env::consts::EXE_SUFFIX);
+    let adjacent = directory.join(&name);
     if adjacent.is_file() { return adjacent.canonicalize(); }
-    let installed = directory.join("../client/nightmarecatcher");
+    let installed = directory.join("../client").join(&name);
     if installed.is_file() { return installed.canonicalize(); }
     Err(io::Error::other("NightmareCatcher was not found beside this BYOLD installation. Reinstall the complete bundle."))
 }

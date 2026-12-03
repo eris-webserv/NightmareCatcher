@@ -54,7 +54,7 @@ fn divider(ui: &mut egui::Ui) {
 }
 
 struct Installer {
-    bundle: Result<Manifest,String>, folder: String, installed: Option<Installed>, shortcut: bool, uninstall_old: bool,
+    bundle: Result<Manifest,String>, folder: String, installed: Option<Installed>, shortcut: bool, start_menu: bool, uninstall_old: bool,
     progress: f32, status: String, worker: Option<mpsc::Receiver<Event>>, error: Option<String>,
     warnings: VecDeque<warnings::Warning>, success_until: Option<Instant>, debug_icon: Option<egui::TextureHandle>,
     show_versions: bool, versions: Result<Vec<Installed>,String>, delete: Option<Installed>, welcome: Option<PathBuf>,
@@ -63,7 +63,7 @@ struct Installer {
 impl Installer {
     fn new() -> Self {
         let folder = install::default_folder(); let installed = Installed::load(&folder).ok();
-        Self { bundle: install::bundled_manifest(), folder: folder.to_string_lossy().into(), installed, shortcut: false, uninstall_old: false,
+        Self { bundle: install::bundled_manifest(), folder: folder.to_string_lossy().into(), installed, shortcut: false, start_menu: cfg!(windows), uninstall_old: false,
             progress: 0.0, status: "Ready".into(), worker: None, error: None, warnings: VecDeque::new(), success_until: None, debug_icon: None, show_versions: false, versions: Ok(Vec::new()), delete: None, welcome: None }
     }
     fn refresh(&mut self) {
@@ -124,13 +124,14 @@ impl Installer {
             if bundle.debug { self.warnings.push_back(warnings::Warning::Debug); }
             if bundle.tracy { self.warnings.push_back(warnings::Warning::Tracy); }
         }
-        if !fonts::available(&PathBuf::from(&self.folder).join("fonts")) {
+        // windows ships these fonts already, and only the linux client reads the shared fonts folder
+        if cfg!(target_os = "linux") && !fonts::available(&PathBuf::from(&self.folder).join("fonts")) {
             self.warnings.push_back(warnings::Warning::Fonts);
         }
         if self.warnings.is_empty() { self.start(fonts::Source::None); }
     }
     fn start(&mut self, fonts: fonts::Source) {
-        let root = PathBuf::from(&self.folder); let shortcut = self.shortcut; let uninstall_old = self.uninstall_old;
+        let root = PathBuf::from(&self.folder); let shortcut = self.shortcut; let start_menu = self.start_menu; let uninstall_old = self.uninstall_old;
         let (send,receive) = mpsc::sync_channel(8); self.worker = Some(receive); self.progress = 0.0; self.status = "Installing".into();
         std::thread::spawn(move || {
             let progress = |value,status: &str| { let _ = send.try_send(Event::Progress(value,status.chars().take(256).collect())); };
@@ -141,7 +142,7 @@ impl Installer {
                     fonts::Source::Folder(path) => Some(path),
                     fonts::Source::None => None,
                 };
-                install::update(install::BUNDLE,&root,shortcut,folder.as_deref(),uninstall_old,|p,s| progress(if downloading { 0.4+p*0.6 } else { p },s))
+                install::update(install::BUNDLE,&root,shortcut,start_menu,folder.as_deref(),uninstall_old,|p,s| progress(if downloading { 0.4+p*0.6 } else { p },s))
             })().map_err(|e: std::io::Error| e.to_string());
             let _ = send.send(Event::Finished(result));
         });
@@ -232,6 +233,7 @@ impl eframe::App for Installer {
             ui.spacing_mut().item_spacing.y = spacing;
             ui.add_space(10.0);
             ui.add_enabled(!busy,egui::Checkbox::new(&mut self.shortcut,"Create desktop shortcut"));
+            if cfg!(windows) { ui.add_enabled(!busy,egui::Checkbox::new(&mut self.start_menu,"Create Start Menu shortcut")); }
             ui.add_enabled(!busy,egui::Checkbox::new(&mut self.uninstall_old,"Uninstall old build"));
             if let Err(error) = &self.bundle { ui.colored_label(Color32::LIGHT_RED,error); }
             ui.add_space((ui.available_height()-96.0).max(24.0));

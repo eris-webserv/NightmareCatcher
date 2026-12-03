@@ -131,7 +131,7 @@ fn login(name: String, password: Secret, cached: Option<String>, remember: bool,
     let keys = auth::password_keys(&password).map_err(|error| error.to_string())?;
     let cached = cached.and_then(|key| auth::unlock(&key, &name, &keys).ok().map(|identity| (identity, Secret::new(key))));
     let (identity, key) = if let Some(cached) = cached { cached } else {
-        let key = auth::fetch_key(&name, &keys, &nc_launch::device_identity()).map_err(|error| error.to_string())?;
+        let key = auth::fetch_key(&name, &keys, &wire::cid::device_identity()).map_err(|error| error.to_string())?;
         let identity = auth::unlock(&key, &name, &keys).map_err(|error| error.to_string())?;
         (identity, key)
     };
@@ -180,7 +180,7 @@ impl Accounts {
         let identity = self.active.and_then(|index| self.sessions.get(index)).ok_or("Log in before joining a server.")?;
         Ok(crate::launch::Account {
             name: identity.name.clone(),
-            identity: nc_launch::device_identity(), key: nc_launch::Secret::new(identity.gameplay_key.to_vec()),
+            identity: wire::cid::device_identity(), key: nc_launch::Secret::new(identity.gameplay_key.to_vec()),
             account_id: identity.user_id, account_key: nc_launch::Secret::new(identity.key_id),
             passport: nc_launch::Secret::new(identity.certificate.as_ref().map_or_else(Vec::new, |passport| passport.to_vec())),
         })
