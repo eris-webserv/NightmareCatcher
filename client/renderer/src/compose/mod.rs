@@ -209,6 +209,15 @@ fn const_through(c: [f32; 4], m: &[f32; 20]) -> [f32; 20] {
 
 type Box4 = [f32; 4];
 
+fn text_box(e: &Entry, at: [f32; 2], t: &maptext::Text) -> Option<Box4> {
+	let (_, boxed, wz) = e.text.as_ref()?;
+	let [ox, oy] = t.origin;
+	let below = maptext::size(*boxed)[1] as i32 - oy - t.sheet.height as i32;
+	let x = at[0] + (wz[0] + i32::from(boxed[2]) + ox) as f32;
+	let y = at[1] + (wz[1] + i32::from(boxed[3]) + below) as f32;
+	Some([x, y, x + t.sheet.width as f32, y + t.sheet.height as f32])
+}
+
 fn union(a: Option<Box4>, b: Option<Box4>) -> Option<Box4> {
 	match (a, b) {
 		(Some(a), Some(b)) => Some([
@@ -1214,6 +1223,14 @@ impl<'a> Walk<'a, '_> {
 		}
 		self.made[MADE_FILTERED] += 1;
 		let s = self.surface([0.0; 4]);
+		// the scratch surface is only frame sized, and a transform can pull in stuff that starts
+		// off screen (tg's poll alert labels sit 128px right of the screen edge, then Translate back).
+		// so slide it onto the frame here and put() slides it back
+		let d = self.onto_frame(union(
+			cell.as_ref().map(|c| [at[0], at[1], at[0] + c.w, at[1] + c.h]),
+			text.as_ref().and_then(|t| text_box(e, at, t)),
+		));
+		let at = [at[0] + d[0], at[1] + d[1]];
 		let mut bx = None;
 		if let Some(c) = &cell {
 
@@ -1229,9 +1246,24 @@ impl<'a> Walk<'a, '_> {
 			None => s,
 		};
 		let centre = Some([at[0] + w / 2.0, at[1] + h / 2.0]);
-		let b = self.put(dst, r, &Props { centre, ..o }, [0.0, 0.0]);
+		let b = self.put(dst, r, &Props { centre, ..o }, [-d[0], -d[1]]);
 		self.release(r);
 		b
+	}
+
+	fn onto_frame(&self, b: Option<Box4>) -> [f32; 2] {
+		let Some(b) = b else { return [0.0; 2] };
+		let f = self.env.frame;
+		let axis = |lo: f32, hi: f32, start: f32, len: f32| {
+			if lo < start {
+				(start - lo).ceil()
+			} else if hi > start + len {
+				(start + len - hi).floor()
+			} else {
+				0.0
+			}
+		};
+		[axis(b[0], b[2], f.x0, f.w as f32), axis(b[1], b[3], f.y0, f.h as f32)]
 	}
 
 	fn hoisted(&mut self, dst: usize, (lane, [lx, ly]): (usize, [u32; 2]), at: [f32; 2], c: &Cell, list: &[crate::types::Filter], o: Props) -> Option<Box4> {
@@ -1328,17 +1360,15 @@ impl<'a> Walk<'a, '_> {
 	}
 
 	fn text(&mut self, dst: usize, e: &Entry, at: [f32; 2], t: &maptext::Text, o: &Props) -> Option<Box4> {
-		let (_, boxed, wz) = e.text.as_ref()?;
+		let [x, y, ..] = text_box(e, at, t)?;
 		let (layer, rect) = self.env.atlas.cell(t.id, &t.sheet, 0, 0).ok()?;
-		let [ox, oy] = t.origin;
-		let below = maptext::size(*boxed)[1] as i32 - oy - t.sheet.height as i32;
 		let mut flags = 0;
 		if o.blend == 4 {
 			flags |= STRAIGHT;
 		}
 		Some(self.emit(dst, Source::Atlas, Blend::of(o.blend), Quad {
-			x: at[0] + (wz[0] + i32::from(boxed[2]) + ox) as f32,
-			y: at[1] + (wz[1] + i32::from(boxed[3]) + below) as f32,
+			x,
+			y,
 			w: t.sheet.width as f32,
 			h: t.sheet.height as f32,
 			tf: None,
