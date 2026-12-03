@@ -24,6 +24,7 @@ pub struct SheetState {
 	pub delays: Vec<f32>,
 	pub loop_count: u32,
 	pub rewind: bool,
+	pub movement: bool,
 }
 
 impl Sheet {
@@ -47,6 +48,7 @@ impl Sheet {
 				delays: state.delay.clone().unwrap_or_default(),
 				loop_count: state.loop_flag.unwrap_or_default(),
 				rewind: state.rewind,
+				movement: state.movement,
 			})
 			.collect();
 		Self {
@@ -192,9 +194,13 @@ pub struct Timing {
 	pub flick: bool,
 }
 
-pub fn entry_frame(state: &SheetState, timing: Timing, now: f64) -> Option<u32> {
+pub fn entry_frame(state: &SheetState, timing: Timing, now: f64, moving: bool) -> Option<u32> {
 	if state.frames < 2 {
 		return None;
+	}
+	// stock parks movement states on frame 0 until the atom actually moves
+	if state.movement && !moving {
+		return Some(0);
 	}
 	let start = if timing.flick || state.loop_count >= 1 {
 		timing.t0
@@ -215,6 +221,7 @@ mod tests {
 			delays: delays.to_vec(),
 			loop_count,
 			rewind,
+			movement: false,
 		}
 	}
 
@@ -227,10 +234,19 @@ mod tests {
 	#[test]
 	fn a_state_that_loops_forever_runs_on_the_clock_not_the_atom() {
 		let st = state(3, &[1.0, 2.0, 1.0], 0, false);
-		assert_eq!(entry_frame(&st, LOOPING, 50.0), Some(0));
-		assert_eq!(entry_frame(&st, LOOPING, 250.0), Some(1));
-		assert_eq!(entry_frame(&st, LOOPING, 4_350.0), Some(2));
-		assert_eq!(entry_frame(&st, LOOPING, -50.0), Some(2));
+		assert_eq!(entry_frame(&st, LOOPING, 50.0, false), Some(0));
+		assert_eq!(entry_frame(&st, LOOPING, 250.0, false), Some(1));
+		assert_eq!(entry_frame(&st, LOOPING, 4_350.0, false), Some(2));
+		assert_eq!(entry_frame(&st, LOOPING, -50.0, false), Some(2));
+	}
+
+	#[test]
+	fn a_movement_state_sits_on_frame_0_until_the_atom_moves() {
+		let st = SheetState { movement: true, ..state(4, &[], 0, false) };
+		for now in [50.0, 150.0, 250.0, 350.0] {
+			assert_eq!(entry_frame(&st, LOOPING, now, false), Some(0));
+		}
+		assert_eq!(entry_frame(&st, LOOPING, 250.0, true), Some(2));
 	}
 
 	#[test]
@@ -245,13 +261,13 @@ mod tests {
 	#[test]
 	fn a_state_played_twice_counts_from_the_atom_and_stays_on_its_last_frame() {
 		let st = state(3, &[], 2, false);
-		let at = |ms| entry_frame(&st, LOOPING, 10_000.0 + ms);
+		let at = |ms| entry_frame(&st, LOOPING, 10_000.0 + ms, false);
 		assert_eq!(at(150.0), Some(1));
 		assert_eq!(at(450.0), Some(1));
 		assert_eq!(at(650.0), Some(2));
 		assert_eq!(at(5_000.0), Some(2));
 		let rewound = state(3, &[], 1, true);
-		assert_eq!(entry_frame(&rewound, LOOPING, 15_000.0), Some(0));
+		assert_eq!(entry_frame(&rewound, LOOPING, 15_000.0, false), Some(0));
 	}
 
 	#[test]
@@ -262,10 +278,10 @@ mod tests {
 			clock0: Some(0.0),
 			flick: true,
 		};
-		assert_eq!(entry_frame(&st, flick, 1_150.0), Some(1));
-		assert_eq!(entry_frame(&st, flick, 9_000.0), Some(1));
+		assert_eq!(entry_frame(&st, flick, 1_150.0, false), Some(1));
+		assert_eq!(entry_frame(&st, flick, 9_000.0, false), Some(1));
 		let unknown = Timing { t0: None, ..flick };
-		assert_eq!(entry_frame(&st, unknown, 1_150.0), None);
+		assert_eq!(entry_frame(&st, unknown, 1_150.0, false), None);
 	}
 
 	#[test]

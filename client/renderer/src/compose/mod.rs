@@ -618,7 +618,8 @@ impl<'a> Walk<'a, '_> {
 		let IconSlot::Ready(sheet) = icons.get(&e.icon?)? else { return None };
 		let state = sheet.state_of(&e.state)?;
 		let st = &sheet.states[state];
-		let index = cell_of(st, if e.dir == 0 { 2 } else { e.dir }, e.prev_dir, entry_frame(st, e.timing, self.env.now));
+		let moving = !e.src.screen && (self.env.offset)(e).is_some();
+		let index = cell_of(st, if e.dir == 0 { 2 } else { e.dir }, e.prev_dir, entry_frame(st, e.timing, self.env.now, moving));
 		sheet.cells(state).get(index)?;
 		let cell = ResolvedCell { sheet, state, index };
 		if let Some(i) = entry { self.cells[i] = Some(cell); }
