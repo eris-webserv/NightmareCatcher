@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import plistlib
 import re
 import shlex
 import shutil
@@ -55,6 +56,7 @@ def bundle(output, payload, cef, arch, label, env):
     runtime += [name for name in ('libvk_swiftshader.so', 'libvulkan.so.1', 'vk_swiftshader_icd.json',
                                  'CREDITS.html', 'LICENSE.txt') if (cef / name).exists()]
     files = [(payload / 'byold', manifest['hub']), (payload / 'nightmarecatcher', manifest['client']),
+             (payload / 'nightmarecatcher-helper', 'client/nightmarecatcher-helper'),
              (ROOT / 'hub/ui/ASSET-CREDITS.md', 'licenses/byold-icons.md'),
              (ROOT / 'client/ui/ASSET-CREDITS.md', 'licenses/nightmarecatcher.md'),
              (ROOT / 'client/ui/FONT-OUTLINE-LICENSE.txt', 'licenses/font-outline.txt'),
@@ -189,7 +191,7 @@ def build(args):
     appimage = dist / f'Adderall-{arch}.AppImage'
     with tempfile.TemporaryDirectory(prefix='.payload-', dir=dist) as temporary:
         payload = Path(temporary)
-        for name in ('nightmarecatcher', 'byold'):
+        for name in ('nightmarecatcher', 'nightmarecatcher-helper', 'byold'):
             run('strip', '-o', payload / name, binaries / name)
         run('strip', '-o', payload / 'libcef.so', cef / 'libcef.so')
         bundle(archive, payload, cef, arch, args.label, env)
@@ -211,7 +213,7 @@ def build(args):
     metadata = dict(manifest, installer_version=tomllib.loads((ROOT / 'installer/Cargo.toml').read_text())['package']['version'],
                     cef_sha256=digest(cef / 'libcef.so'), sysroot=str(sysroot) if sysroot else None)
     (dist / 'BUILD.json').write_text(json.dumps(metadata, indent=2) + '\n')
-    for path in (binaries / 'nightmarecatcher', binaries / 'byold', installer, cef / 'libcef.so'):
+    for path in (binaries / 'nightmarecatcher', binaries / 'nightmarecatcher-helper', binaries / 'byold', installer, cef / 'libcef.so'):
         symbols = subprocess.check_output(['objdump', '-T', str(path)], text=True)
         versions = re.findall(r'GLIBC_(\d+(?:\.\d+)+)', symbols)
         floor = max(versions, key=lambda version: tuple(map(int, version.split('.'))), default='unknown')
@@ -250,6 +252,7 @@ def build_windows(args):
     optional = ['d3dcompiler_47.dll', 'dxcompiler.dll', 'dxil.dll', 'vk_swiftshader.dll', 'vk_swiftshader_icd.json',
                 'vulkan-1.dll', 'CREDITS.html', 'LICENSE.txt']
     files = [(binaries / 'byold.exe', 'bin/byold.exe'), (binaries / 'nightmarecatcher.exe', 'client/nightmarecatcher.exe'),
+             (binaries / 'nightmarecatcher-helper.exe', 'client/nightmarecatcher-helper.exe'),
              (ROOT / 'hub/ui/ASSET-CREDITS.md', 'licenses/byold-icons.md'),
              (ROOT / 'client/ui/ASSET-CREDITS.md', 'licenses/nightmarecatcher.md'),
              (ROOT / 'client/ui/FONT-OUTLINE-LICENSE.txt', 'licenses/font-outline.txt'),
@@ -291,7 +294,7 @@ def build_windows(args):
     run(*cargo, '-p', 'adderall', '--bin', 'adderall', env=dict(env, ADDERALL_BUNDLE=str(archive)))
     installer = dist / 'Adderall-windows-x86_64.exe'
     shutil.copy2(binaries / 'adderall.exe', installer)
-    for exe in (binaries / 'byold.exe', binaries / 'nightmarecatcher.exe', installer):
+    for exe in (binaries / 'byold.exe', binaries / 'nightmarecatcher.exe', binaries / 'nightmarecatcher-helper.exe', installer):
         if b'vcruntime140' in exe.read_bytes().lower():
             raise ValueError(f'{exe.name} still imports the VC++ runtime DLL, a clean Windows would not have it')
     embedded = json.loads(subprocess.run([str(installer), '--inspect'], capture_output=True, text=True,
@@ -303,6 +306,117 @@ def build_windows(args):
                     cef_sha256=digest(libcef))
     (dist / 'BUILD.json').write_text(json.dumps(metadata, indent=2) + '\n')
     print(f'Built {installer}\nClient: {client["version"]}\nHub: {hub["version"]}', flush=True)
+
+
+MAC_HELPERS = ('', ' (GPU)', ' (Renderer)', ' (Plugin)', ' (Alerts)')
+
+
+def write_info_plist(contents, name, identifier, version, helper=False):
+    info = dict(CFBundleName=name, CFBundleDisplayName=name, CFBundleExecutable=name, CFBundleIdentifier=identifier,
+                CFBundlePackageType='APPL', CFBundleInfoDictionaryVersion='6.0', CFBundleSignature='????',
+                CFBundleVersion=version, CFBundleShortVersionString=version, LSMinimumSystemVersion='11.0',
+                NSHighResolutionCapable=True, LSEnvironment=dict(MallocNanoZone='0'))
+    if helper:
+        info['LSUIElement'] = '1'
+    else:
+        info['CFBundleIconFile'] = 'icon.icns'
+    with (contents / 'Info.plist').open('wb') as file:
+        plistlib.dump(info, file)
+
+
+def make_icns(png, output):
+    with tempfile.TemporaryDirectory() as scratch:
+        iconset = Path(scratch) / 'icon.iconset'
+        iconset.mkdir()
+        for size in (16, 32, 128, 256):
+            for scale in (1, 2):
+                if size * scale <= 256:
+                    suffix = '@2x' if scale == 2 else ''
+                    run('sips', '-z', size * scale, size * scale, png, '--out', iconset / f'icon_{size}x{size}{suffix}.png')
+        run('iconutil', '-c', 'icns', iconset, '-o', output)
+
+
+def build_macos(args):
+    if platform.machine() != 'arm64':
+        raise ValueError('Run this build on an arm64 Mac.')
+    if args.sysroot:
+        raise ValueError('--sysroot is for Linux builds only.')
+    if not re.fullmatch(r'[A-Za-z0-9_.-]{1,128}', args.label) or args.label in ('.', '..'):
+        raise ValueError('Use a simple build label, not a path.')
+    # libs/ only has Linux CEF; cef-dll-sys downloads the stock mac build into CEF_PATH when it's missing
+    env = dict(os.environ)
+    env.setdefault('CEF_PATH', str(ROOT / 'target/cef'))
+    cargo = ['cargo', 'build', '--locked']
+    if args.offline:
+        cargo.append('--offline')
+    if args.release:
+        cargo.append('--release')
+    defaults = ['--no-default-features'] if args.no_default_features else []
+    run(*cargo, '-p', 'nightmarecatcher', *defaults,
+        *(['--features', args.features] if args.features else []), env=env)
+    hub_features = ','.join(filter(None, ['desktop', args.hub_features]))
+    run(*cargo, '-p', 'byold', '--bin', 'byold', *defaults, '--features', hub_features, env=env)
+    target_dir = Path(env.get('CARGO_TARGET_DIR', ROOT / 'target'))
+    if not target_dir.is_absolute():
+        target_dir = ROOT / target_dir
+    binaries = target_dir / ('release' if args.release else 'debug')
+    framework = next(Path(env['CEF_PATH']).glob('*/cef_macos_aarch64/Chromium Embedded Framework.framework'), None)
+    if framework is None:
+        raise ValueError(f'No Chromium Embedded Framework.framework under {env["CEF_PATH"]}')
+    client = binary_info(binaries / 'nightmarecatcher', binaries, env)
+    hub = binary_info(binaries / 'byold', binaries, env)
+    versions = {name: tomllib.loads((ROOT / name / 'Cargo.toml').read_text())['package']['version'] for name in ('client', 'hub')}
+
+    dist = ROOT / 'dist' / args.label
+    app = dist / 'BYOLD.app'
+    if app.exists():
+        shutil.rmtree(app)
+    hub_contents = app / 'Contents'
+    (hub_contents / 'MacOS').mkdir(parents=True)
+    (hub_contents / 'Resources').mkdir()
+    shutil.copy2(binaries / 'byold', hub_contents / 'MacOS/BYOLD')
+    write_info_plist(hub_contents, 'BYOLD', 'com.nightmarecatcher.byold', versions['hub'])
+    make_icns(ROOT / 'client/ui/icon.png', hub_contents / 'Resources/icon.icns')
+    licenses = hub_contents / 'Resources/licenses'
+    licenses.mkdir()
+    for source, name in ((ROOT / 'hub/ui/ASSET-CREDITS.md', 'byold-icons.md'),
+                         (ROOT / 'client/ui/ASSET-CREDITS.md', 'nightmarecatcher.md'),
+                         (ROOT / 'client/ui/FONT-OUTLINE-LICENSE.txt', 'font-outline.txt'),
+                         (ROOT / 'client/ui/NotoEmoji-OFL.txt', 'noto-emoji-ofl.txt'),
+                         (framework.parent / 'CREDITS.html', 'cef-credits.html')):
+        shutil.copy2(source, licenses / name)
+
+    # the client and its CEF helpers. CEF finds helpers by name in Contents/Frameworks, each is a plain copy of nightmarecatcher-helper
+    client_app = hub_contents / 'Helpers/NightmareCatcher.app'
+    contents = client_app / 'Contents'
+    (contents / 'MacOS').mkdir(parents=True)
+    (contents / 'Resources').mkdir()
+    shutil.copy2(binaries / 'nightmarecatcher', contents / 'MacOS/NightmareCatcher')
+    write_info_plist(contents, 'NightmareCatcher', 'com.nightmarecatcher.client', versions['client'])
+    shutil.copy2(hub_contents / 'Resources/icon.icns', contents / 'Resources/icon.icns')
+    frameworks = contents / 'Frameworks'
+    frameworks.mkdir()
+    shutil.copytree(framework, frameworks / framework.name, symlinks=True)
+    helpers = []
+    for suffix in MAC_HELPERS:
+        name = f'NightmareCatcher Helper{suffix}'
+        helper_contents = frameworks / f'{name}.app/Contents'
+        (helper_contents / 'MacOS').mkdir(parents=True)
+        shutil.copy2(binaries / 'nightmarecatcher-helper', helper_contents / 'MacOS' / name)
+        identifier = 'com.nightmarecatcher.client.helper' + (f'.{suffix.strip(" ()").lower()}' if suffix else '')
+        write_info_plist(helper_contents, name, identifier, versions['client'], helper=True)
+        helpers.append(helper_contents.parent)
+
+    # ad-hoc signatures, inside out: a nested bundle has to be signed before whatever contains it
+    for path in (frameworks / framework.name, *helpers, client_app, app):
+        run('codesign', '--force', '--sign', '-', path)
+    run('codesign', '--verify', '--deep', '--strict', app)
+
+    archive = dist / 'BYOLD-macos-aarch64.zip'
+    archive.unlink(missing_ok=True)
+    run('ditto', '-c', '-k', '--keepParent', app, archive)
+    (dist / 'SHA256SUMS').write_text(f'{digest(archive)}  {archive.name}\n')
+    print(f'Built {app}\nClient: {client["version"]}\nHub: {hub["version"]}', flush=True)
 
 
 def main():
@@ -317,7 +431,7 @@ def main():
     parser.add_argument('--offline', action='store_true', help='require dependencies already in the Cargo cache')
     args = parser.parse_args()
     try:
-        (build_windows if sys.platform == 'win32' else build)(args)
+        {'win32': build_windows, 'darwin': build_macos}.get(sys.platform, build)(args)
     except (ValueError, OSError, subprocess.CalledProcessError) as error:
         parser.exit(1, f'Build failed: {error}\n')
 

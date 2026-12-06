@@ -106,9 +106,12 @@ fn game_settings(app: &mut App, ctx: &egui::Context) {
 		ui.separator();
 		egui::Grid::new("game-settings").num_columns(2).show(ui, |ui| match tab {
 			GameTab::Rendering => {
-				ui.label("Graphics API");
-				pick(ui, "backend", &mut s.backend, &Backend::ALL.iter().map(|&b| (b, b.name())).collect::<Vec<_>>());
-				ui.end_row();
+				// mac only has Metal, which Auto already picks
+				if !cfg!(target_os = "macos") {
+					ui.label("Graphics API");
+					pick(ui, "backend", &mut s.backend, &Backend::ALL.iter().map(|&b| (b, b.name())).collect::<Vec<_>>());
+					ui.end_row();
+				}
 				ui.label("Frame rate cap");
 				ui.add(egui::Slider::new(&mut s.fps_cap, 0..=360).custom_formatter(|v, _| if v == 0.0 { "None".into() } else { format!("{v}") }));
 				ui.end_row();
@@ -128,7 +131,7 @@ fn game_settings(app: &mut App, ctx: &egui::Context) {
 				ui.end_row();
 			}
 			GameTab::WebViews => {
-				if cfg!(any(target_os = "linux", windows)) {
+				if cfg!(any(target_os = "linux", windows, target_os = "macos")) {
 					ui.label("Compositing Method").on_hover_text("Applies on the next join.");
 					pick(ui, "compositing", &mut s.compositing, &crate::settings::Compositing::ALL);
 					ui.end_row();

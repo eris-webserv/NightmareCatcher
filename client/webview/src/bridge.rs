@@ -54,6 +54,8 @@ wrap_browser_process_handler! {
 	struct BrowserProcess {}
 	impl BrowserProcessHandler {
 		fn on_already_running_app_relaunch(&self, _command_line: Option<&mut CommandLine>, _current_directory: Option<&CefString>) -> i32 { 1 }
+		#[cfg(target_os = "macos")]
+		fn on_schedule_message_pump_work(&self, delay_ms: i64) { crate::mac::schedule(delay_ms) }
 	}
 }
 
@@ -70,6 +72,13 @@ wrap_app! {
 			let Some(command_line) = command_line else { return };
 			command_line.append_switch(Some(&"disable-extensions".into()));
 			command_line.append_switch(Some(&"disable-ipc-flooding-protection".into()));
+			// ad-hoc signed builds would ask for "Chromium Safe Storage" keychain access on every rebuild
+			#[cfg(target_os = "macos")]
+			command_line.append_switch(Some(&"use-mock-keychain".into()));
+			// chrome clones its .app at startup and spawns a detached helper to delete the clone later. that helper
+			// doesn't get the main-bundle-path switch, so inside BYOLD.app it crashes looking for the framework
+			#[cfg(target_os = "macos")]
+			command_line.append_switch_with_value(Some(&"disable-features".into()), Some(&"MacAppCodeSignClone".into()));
 			if self.debug_port != 0 {
 				command_line.append_switch_with_value(Some(&"remote-debugging-address".into()), Some(&"127.0.0.1".into()));
 			}

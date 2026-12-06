@@ -16,6 +16,9 @@ fn client_for(exe: &Path) -> io::Result<PathBuf> {
     if adjacent.is_file() { return adjacent.canonicalize(); }
     let installed = directory.join("../client").join(&name);
     if installed.is_file() { return installed.canonicalize(); }
+    // BYOLD.app/Contents/MacOS/BYOLD -> BYOLD.app/Contents/Helpers/NightmareCatcher.app
+    let bundled = directory.join("../Helpers/NightmareCatcher.app/Contents/MacOS/NightmareCatcher");
+    if cfg!(target_os = "macos") && bundled.is_file() { return bundled.canonicalize(); }
     Err(io::Error::other("NightmareCatcher was not found beside this BYOLD installation. Reinstall the complete bundle."))
 }
 

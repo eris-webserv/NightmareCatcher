@@ -96,6 +96,9 @@ pub fn key_code(key: Key, physical: Option<Key>) -> Option<i32> {
 }
 
 pub fn native_code(physical: Key) -> i32 {
+	if cfg!(target_os = "macos") {
+		return mac_code(physical).unwrap_or(0);
+	}
 	let Some((_, _, scan)) = table(physical) else { return 0 };
 	let extended = scan >> 8 == 0xE0;
 	if cfg!(windows) {
@@ -124,6 +127,95 @@ pub fn native_code(physical: Key) -> i32 {
 		evdev + 8
 	} else {
 		0
+	}
+}
+
+// kVK_F1 to kVK_F20
+const MAC_FUNCTION: [i32; 20] = [
+	0x7A, 0x78, 0x63, 0x76, 0x60, 0x61, 0x62, 0x64, 0x65, 0x6D, 0x67, 0x6F, 0x69, 0x6B, 0x71, 0x6A, 0x40, 0x4F, 0x50, 0x5A,
+];
+
+// macOS virtual key codes (kVK_* in HIToolbox's Events.h), which CEF on mac expects as the native key code
+fn mac_code(key: Key) -> Option<i32> {
+	use Key::*;
+	const LETTERS: [i32; 26] = [
+		0x00, 0x0B, 0x08, 0x02, 0x0E, 0x03, 0x05, 0x04, 0x22, 0x26, 0x28, 0x25, 0x2E, 0x2D, 0x1F, 0x23, 0x0C, 0x0F, 0x01, 0x11, 0x20, 0x09, 0x0D, 0x07, 0x10, 0x06,
+	];
+	const DIGITS: [i32; 10] = [0x1D, 0x12, 0x13, 0x14, 0x15, 0x17, 0x16, 0x1A, 0x1C, 0x19];
+	Some(match key {
+		ArrowUp => 0x7E,
+		ArrowDown => 0x7D,
+		ArrowLeft => 0x7B,
+		ArrowRight => 0x7C,
+		PageUp => 0x74,
+		PageDown => 0x79,
+		Home => 0x73,
+		End => 0x77,
+		Insert => 0x72,
+		Delete => 0x75,
+		Backspace => 0x33,
+		Enter => 0x24,
+		Escape => 0x35,
+		Tab => 0x30,
+		Space => 0x31,
+		Backtick => 0x32,
+		Minus => 0x1B,
+		Equals => 0x18,
+		Plus => 0x45,
+		OpenBracket | OpenCurlyBracket => 0x21,
+		CloseBracket | CloseCurlyBracket => 0x1E,
+		Backslash | Pipe => 0x2A,
+		Semicolon | Colon => 0x29,
+		Quote => 0x27,
+		Comma => 0x2B,
+		Period => 0x2F,
+		Slash | Questionmark => 0x2C,
+		Exclamationmark => 0x12,
+		IntlBackslash => 0x0A,
+		ShiftLeft => 0x38,
+		ShiftRight => 0x3C,
+		ControlLeft => 0x3B,
+		ControlRight => 0x3E,
+		AltLeft => 0x3A,
+		AltRight => 0x3D,
+		SuperLeft => 0x37,
+		SuperRight => 0x36,
+		Menu => 0x6E,
+		CapsLock => 0x39,
+		NumLock => 0x47,
+		_ => {
+			let name = key.name();
+			return match name.as_bytes() {
+				&[c @ b'A'..=b'Z'] => Some(LETTERS[usize::from(c - b'A')]),
+				&[c @ b'0'..=b'9'] => Some(DIGITS[usize::from(c - b'0')]),
+				_ => MAC_FUNCTION.get(name.strip_prefix('F')?.parse::<usize>().ok()?.checked_sub(1)?).copied(),
+			};
+		}
+	})
+}
+
+// the character a real NSEvent carries for a non-text key (NSEvent.h's NS*FunctionKey). CEF on mac reads it:
+// with 0, a key up of an editing key like Backspace or an arrow edits a second time
+pub fn native_char(native_code: i32) -> u16 {
+	if !cfg!(target_os = "macos") {
+		return 0;
+	}
+	match native_code {
+		0x33 => 0x7F,
+		0x24 => 0x0D,
+		0x30 => 0x09,
+		0x35 => 0x1B,
+		0x7E => 0xF700,
+		0x7D => 0xF701,
+		0x7B => 0xF702,
+		0x7C => 0xF703,
+		0x72 => 0xF727,
+		0x75 => 0xF728,
+		0x73 => 0xF729,
+		0x77 => 0xF72B,
+		0x74 => 0xF72C,
+		0x79 => 0xF72D,
+		code => MAC_FUNCTION.iter().position(|&f| f == code).map_or(0, |n| 0xF704 + n as u16),
 	}
 }
 

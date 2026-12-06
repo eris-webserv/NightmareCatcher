@@ -59,6 +59,9 @@ pub(super) fn hoistable(list: &[Filter]) -> bool {
 				Some(Args::Displace(p)) => p.map.render_source.is_none(),
 				Some(Args::Alpha(p)) => p.flags & mask::MASK_SWAP == 0 && p.mask.render_source.is_none(),
 				Some(Args::Color(p)) => p.matrix.is_none_or(|m| m[19] <= 0.0),
+				// layer() only grows the box below multiply (`grows = blend < 4`), and a lane slot
+				// has just 3px of slack, so only the non-growing ones fit in place
+				Some(Args::Layer(p)) => p.image.render_source.is_none() && p.blend_mode >= 4,
 				_ => false,
 			}
 	})

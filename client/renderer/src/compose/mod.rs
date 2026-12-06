@@ -1,4 +1,5 @@
 mod filters;
+mod lanes;
 mod picking;
 mod schedule;
 
@@ -458,43 +459,6 @@ impl<'a> Walk<'a, '_> {
 		std::mem::swap(&mut self.ops, &mut st.ops);
 		std::mem::swap(&mut self.sprites, &mut st.sprites);
 		std::mem::swap(&mut self.run, &mut st.run);
-	}
-
-	fn lane_surf(&mut self, pool: usize) -> usize {
-		self.surfs.push(Surf { pool: Some(pool), area: None, bounds: None, whole: false, kept: true });
-		self.surfs.len() - 1
-	}
-
-	fn lane_place(&mut self, w: f32, h: f32) -> Option<(usize, [u32; 2])> {
-		let f = self.env.frame;
-		let (rw, rh) = (w.ceil() as u32 + 3, h.ceil() as u32 + 3);
-		if rw > f.w || rh > f.h {
-			return None;
-		}
-		if let Some(lane) = self.lanes.last_mut() {
-			if lane.x + rw > f.w {
-				(lane.x, lane.y, lane.row) = (0, lane.y + lane.row, 0);
-			}
-			if lane.y + rh <= f.h {
-				let at = [lane.x, lane.y];
-				lane.x += rw;
-				lane.row = lane.row.max(rh);
-				return Some((self.lanes.len() - 1, at));
-			}
-		}
-		if self.lanes.len() == LANES {
-			return None;
-		}
-		let pools = [self.pool_size, self.pool_size + 1];
-		self.pool_size += 2;
-		for (stage, target) in pools.into_iter().enumerate() {
-			self.swap_stage(stage);
-			self.ops.push(Op::Clear { target, rgba: [0.0; 4] });
-			self.run = None;
-			self.swap_stage(stage);
-		}
-		self.lanes.push(Lane { pools, x: rw, y: 0, row: rh });
-		Some((self.lanes.len() - 1, [0, 0]))
 	}
 
 	fn surface(&mut self, rgba: [f32; 4]) -> usize {
@@ -987,6 +951,17 @@ impl<'a> Walk<'a, '_> {
 			return b;
 		}
 		if !e.group.is_empty() && !mode.plain {
+			if let Some(list) = &filters
+				&& filters::hoistable(list)
+				&& is_identity(&o.transform)
+				// a lifting matrix paints the whole bounds, and an empty group has none, so put()
+				// would fall back to the whole lane texture full of other entries' sprites
+				&& !o.matrix.is_some_and(|m| m[19] > 0.0)
+				&& let Some(bx) = self.plain_group_box(index)
+				&& let Some(room) = self.lane_place(bx[2] - bx[0], bx[3] - bx[1])
+			{
+				return self.hoisted_group(dst, room, index, bx, list, o);
+			}
 			self.made[MADE_GROUP] += 1;
 			let s = self.surface([0.0; 4]);
 			let tf = if is_identity(&o.transform) {
@@ -1109,6 +1084,15 @@ impl<'a> Walk<'a, '_> {
 				return Some(self.sprite(dst, at, &c, &props));
 			}
 			if let Some(t) = target.filter(|&t| !list.arena[t].pm) {
+				if filters.is_none()
+					&& !o.matrix.is_some_and(|m| m[19] > 0.0)
+					&& let Some((links, leaf)) = self.source_chain(t)
+					&& let Some(room) = {
+						let (w, h) = self.size_of(&list.arena[leaf]);
+						self.lane_place(w, h)
+					} {
+					return self.hoisted_source(dst, room, index, &links, leaf, o);
+				}
 				let [x, y] = self.pos(e);
 				let [tx, ty] = self.pos(&list.arena[t]);
 				let local = self.source_shift(&list.arena[t], [x, y]);
@@ -1264,22 +1248,6 @@ impl<'a> Walk<'a, '_> {
 			}
 		};
 		[axis(b[0], b[2], f.x0, f.w as f32), axis(b[1], b[3], f.y0, f.h as f32)]
-	}
-
-	fn hoisted(&mut self, dst: usize, (lane, [lx, ly]): (usize, [u32; 2]), at: [f32; 2], c: &Cell, list: &[crate::types::Filter], o: Props) -> Option<Box4> {
-		let f = self.env.frame;
-		let d = [(f.x0 + lx as f32 - at[0]).ceil() + 1.0, (f.y0 + ly as f32 - at[1]).ceil() + 1.0];
-		let at = [at[0] + d[0], at[1] + d[1]];
-		self.lane = Some((lane, 0));
-		self.swap_stage(0);
-		let s = self.lane_surf(self.lanes[lane].pools[0]);
-		let bx = self.sprite(s, at, c, &Props::plain());
-		self.surfs[s].bounds = Some(bx);
-		let r = self.run_filters(s, list, Some(bx), false, Some([at[0], at[1], at[0] + c.w, at[1] + c.h]));
-		let (_, stage) = self.lane.take().expect("drawing in a lane");
-		self.swap_stage(stage);
-		let centre = Some([at[0] + c.w / 2.0, at[1] + c.h / 2.0]);
-		self.put(dst, r, &Props { centre, ..o }, [-d[0], -d[1]])
 	}
 
 	fn particles(&mut self, dst: usize, e: &Entry, owner: crate::types::Ref, set: &crate::particles::Set, at: [f32; 2]) -> Option<Box4> {

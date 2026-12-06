@@ -43,7 +43,7 @@ pub enum Compositing {
 }
 
 impl Compositing {
-	pub const ALL: [(Self, &str); 2] = [(Self::Dmabuf, if cfg!(windows) { "GPU" } else { "GPU (DMA-BUF)" }),(Self::Cpu, "CPU")];
+	pub const ALL: [(Self, &str); 2] = [(Self::Dmabuf, if cfg!(target_os = "linux") { "GPU (DMA-BUF)" } else { "GPU" }),(Self::Cpu, "CPU")];
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

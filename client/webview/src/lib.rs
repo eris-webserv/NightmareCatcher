@@ -1,4 +1,6 @@
 mod bridge;
+#[cfg(target_os = "macos")]
+pub mod mac;
 
 use std::{
 	path::PathBuf,
@@ -12,6 +14,10 @@ use std::{
 pub use cef::{CursorType, KeyEvent, KeyEventType, MouseButtonType, MouseEvent, sys::cef_event_flags_t as EventFlags};
 use cef::*;
 use parking_lot::Mutex;
+
+// the mac bindings hand the NSCursor over as a bare pointer instead of a CursorHandle
+#[cfg(target_os = "macos")]
+type CursorHandle = *mut u8;
 
 pub const ORIGIN: &str = "http://127.0.0.1:48999/";
 const STORAGE_SCOPES: [&str; 3] = ["hub", "server", "domain"];
@@ -35,8 +41,11 @@ pub trait Host: Send + Sync + 'static {
 }
 
 pub fn subprocess() -> Option<i32> {
-	let _ = api_hash(sys::CEF_API_VERSION_LAST, 0);
 	let args = args::Args::new();
+	// the mac framework is loaded at runtime, before any other CEF call
+	#[cfg(target_os = "macos")]
+	mac::load(&args);
+	let _ = api_hash(sys::CEF_API_VERSION_LAST, 0);
 	let mut app = bridge::Bridge::new(0, false, None);
 	let code = execute_process(Some(args.as_main_args()), Some(&mut app), std::ptr::null_mut());
 	(code >= 0).then_some(code)
@@ -54,6 +63,10 @@ pub enum StartupError {
 
 impl Runtime {
 	pub fn start(profile: PathBuf, debug_port: u16, software: bool, adapter_luid: Option<String>) -> Result<Self, StartupError> {
+		let args = args::Args::new();
+		// the mac framework is loaded at runtime, before any other CEF call
+		#[cfg(target_os = "macos")]
+		mac::load(&args);
 		let _ = api_hash(sys::CEF_API_VERSION_LAST, 0);
 		std::fs::create_dir_all(&profile).map_err(|e| StartupError::Other(e.to_string()))?;
 		let lock = std::fs::File::options().read(true).write(true).create(true).truncate(false).open(profile.join("nc-profile.lock"))
@@ -63,17 +76,26 @@ impl Runtime {
 			Err(std::fs::TryLockError::WouldBlock) => return Err(StartupError::ProfileInUse),
 			Err(error) => return Err(StartupError::Other(error.to_string())),
 		}
-		let args = args::Args::new();
 		let path = |p: PathBuf| CefString::from(p.to_string_lossy().as_ref());
-		let settings = Settings {
+		let mut settings = Settings {
 			windowless_rendering_enabled: 1,
-			multi_threaded_message_loop: 1,
+			// mac only has the main thread loop, which mac.rs pumps from the main dispatch queue
+			multi_threaded_message_loop: i32::from(cfg!(not(target_os = "macos"))),
+			external_message_pump: i32::from(cfg!(target_os = "macos")),
 			remote_debugging_port: i32::from(debug_port),
 			root_cache_path: path(profile.clone()),
 			cache_path: path(profile.clone()),
 			log_file: path(profile.join("cef.log")),
 			..Default::default()
 		};
+		#[cfg(target_os = "macos")]
+		mac::bundle_paths(&mut settings);
+		// mac finds "<app> Helper.app" bundles by name instead, see mac::bundle_paths
+		#[cfg(not(target_os = "macos"))]
+		{
+			let exe = std::env::current_exe().map_err(|e| StartupError::Other(e.to_string()))?;
+			settings.browser_subprocess_path = path(exe.with_file_name(format!("nightmarecatcher-helper{}", std::env::consts::EXE_SUFFIX)));
+		}
 		let mut app = bridge::Bridge::new(debug_port, software, adapter_luid);
 		if initialize(Some(args.as_main_args()), Some(&settings), Some(&mut app), std::ptr::null_mut()) != 1 {
 			let code = get_exit_code();
@@ -88,6 +110,9 @@ impl Runtime {
 
 impl Drop for Runtime {
 	fn drop(&mut self) {
+		// on mac nothing pumps CEF once the window is gone, so the close_browser calls from dropped webviews never finish without this
+		#[cfg(target_os = "macos")]
+		mac::drain(|| VIEWS.lock().iter().filter_map(Weak::upgrade).all(|v| v.closed.load(Ordering::Acquire)));
 		shutdown();
 	}
 }
@@ -107,10 +132,12 @@ pub struct Popup {
 	pub fresh: bool,
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 pub struct DmabufPlane<'a> { pub fd: std::os::fd::BorrowedFd<'a>, pub stride: u32, pub offset: u64 }
 #[cfg(windows)]
 pub struct DmabufPlane<'a> { pub handle: std::os::windows::io::BorrowedHandle<'a> }
+#[cfg(target_os = "macos")]
+pub struct DmabufPlane<'a> { pub io_surface: &'a objc2_io_surface::IOSurfaceRef }
 
 pub struct Dmabuf<'a> {
     pub planes: Vec<DmabufPlane<'a>>,
@@ -297,8 +324,10 @@ impl View {
 		}
 	}
 
+	// the frame is bound first so the browser lock is dropped before CEF runs: on mac CEF calls handlers back on this same thread
 	fn run(&self, script: &str) {
-		if let Some(frame) = self.browser.lock().as_ref().and_then(|b| b.main_frame()) {
+		let frame = self.browser.lock().as_ref().and_then(|b| b.main_frame());
+		if let Some(frame) = frame {
 			frame.execute_java_script(Some(&script.into()), Some(&ORIGIN.into()), 0);
 		}
 	}
@@ -443,6 +472,20 @@ wrap_render_handler! {
 				modifier: 0, bgra: info.format == ColorType::BGRA_8888, popup: kind == PaintElementType::POPUP });
 			self.view.host.wake();
 		}
+		#[cfg(target_os = "macos")]
+		fn on_accelerated_paint(&self, _browser: Option<&mut Browser>, kind: PaintElementType, _dirty: Option<&[cef::Rect]>, info: Option<&AcceleratedPaintInfo>) {
+			let (Some(sink), Some(info)) = (&self.view.sink, info) else { return };
+			if info.shared_texture_io_surface.is_null() || !matches!(info.format, ColorType::RGBA_8888 | ColorType::BGRA_8888) { return; }
+			let (size, visible) = (&info.extra.coded_size, &info.extra.visible_rect);
+			if size.width <= 0 || size.height <= 0 || visible.x < 0 || visible.y < 0 || visible.width <= 0 || visible.height <= 0
+				|| visible.x.saturating_add(visible.width) > size.width || visible.y.saturating_add(visible.height) > size.height { return; }
+			// only borrowed for this call: CEF hands the surface back to its pool once we return
+			let planes = vec![DmabufPlane { io_surface: unsafe { &*info.shared_texture_io_surface.cast::<objc2_io_surface::IOSurfaceRef>() } }];
+			sink(Dmabuf { planes, coded: [size.width as u32, size.height as u32],
+				visible: [visible.x as u32, visible.y as u32, visible.width as u32, visible.height as u32],
+				modifier: 0, bgra: info.format == ColorType::BGRA_8888, popup: kind == PaintElementType::POPUP });
+			self.view.host.wake();
+		}
 		fn on_paint(&self, _browser: Option<&mut Browser>, kind: PaintElementType, dirty: Option<&[cef::Rect]>, buffer: *const u8, width: i32, height: i32) {
 			if buffer.is_null() || width <= 0 || height <= 0 || width > 8192 || height > 8192 {
 				return;
@@ -531,7 +574,7 @@ wrap_display_handler! {
 			self.view.host.wake();
 			1
 		}
-		fn on_cursor_change(&self, _browser: Option<&mut Browser>, _cursor: cef::CursorHandle, kind: CursorType, custom: Option<&CursorInfo>) -> i32 {
+		fn on_cursor_change(&self, _browser: Option<&mut Browser>, _cursor: CursorHandle, kind: CursorType, custom: Option<&CursorInfo>) -> i32 {
 			*self.view.cursor.lock() = kind;
 			if let Some(info) = custom.filter(|i| kind == CursorType::CUSTOM && !i.buffer.is_null() && i.size.width > 0 && i.size.height > 0 && i.size.width <= 256 && i.size.height <= 256) {
 				let size = [info.size.width as usize, info.size.height as usize];
@@ -1185,20 +1228,24 @@ impl WebView {
 		self.view.log(format!("< #{id}"));
 	}
 
+	fn focused_frame(&self) -> Option<Frame> {
+		self.view.browser.lock().as_ref().and_then(|b| b.focused_frame())
+	}
+
 	pub fn copy(&self) {
-		if let Some(frame) = self.view.browser.lock().as_ref().and_then(|b| b.focused_frame()) {
+		if let Some(frame) = self.focused_frame() {
 			frame.copy();
 		}
 	}
 
 	pub fn cut(&self) {
-		if let Some(frame) = self.view.browser.lock().as_ref().and_then(|b| b.focused_frame()) {
+		if let Some(frame) = self.focused_frame() {
 			frame.cut();
 		}
 	}
 
 	pub fn paste(&self) {
-		if let Some(frame) = self.view.browser.lock().as_ref().and_then(|b| b.focused_frame()) {
+		if let Some(frame) = self.focused_frame() {
 			frame.paste();
 		}
 	}

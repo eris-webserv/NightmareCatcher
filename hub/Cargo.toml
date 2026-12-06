@@ -9,7 +9,7 @@ default = ["desktop", "rc", "debug"]
 rc = []
 rc2 = []
 debug = []
-desktop = ["dep:rodio", "dep:eframe", "dep:zeroize", "dep:getrandom", "dep:image", "dep:byold-ui", "dep:wire"]
+desktop = ["dep:rodio", "dep:eframe", "dep:zeroize", "dep:getrandom", "dep:image", "dep:byold-ui", "dep:wire", "dep:security-framework"]
 
 [dependencies]
 rodio = { version = "0.20", optional = true, default-features = false, features = ["vorbis"] }
@@ -27,6 +27,9 @@ eframe = { version = "0.37", optional = true, default-features = false, features
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.101", features = ["Win32_Foundation", "Win32_Security_Credentials"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = { version = "3", optional = true, default-features = false }
 
 [[bin]]
 name = "byold"

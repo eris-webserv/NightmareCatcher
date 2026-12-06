@@ -14,6 +14,8 @@ pub use vulkan::setup;
 mod dx12;
 #[cfg(windows)]
 pub use dx12::{luid, setup};
+#[cfg(target_os = "macos")]
+mod metal;
 
 pub const MOD_INVALID: u64 = 0x00ff_ffff_ffff_ffff;
 
@@ -24,13 +26,15 @@ struct Common {
     ctx: egui::Context,
     #[cfg(target_os = "linux")]
     bridge: Mutex<Option<egl::Bridge>>,
+    #[cfg(target_os = "macos")]
+    queue: Mutex<Option<metal::Queue>>,
 }
 
 #[derive(Clone)]
 pub struct Factory(Arc<Common>);
 impl Factory {
     pub fn new(state: egui_wgpu::RenderState, ctx: egui::Context) -> Self {
-        Self(Arc::new(Common { #[cfg(any(target_os = "linux", windows))] work: crate::submission::Queue::install(&state), state, ctx, #[cfg(target_os = "linux")] bridge: Mutex::new(None) }))
+        Self(Arc::new(Common { #[cfg(any(target_os = "linux", windows))] work: crate::submission::Queue::install(&state), state, ctx, #[cfg(target_os = "linux")] bridge: Mutex::new(None), #[cfg(target_os = "macos")] queue: Mutex::new(None) }))
     }
 }
 
@@ -81,7 +85,24 @@ impl Shared {
                 common.ctx.request_repaint();
                 Ok(())
             }
-            #[cfg(not(any(target_os = "linux", windows)))]
+            #[cfg(target_os = "macos")]
+            {
+                let common = &self.common.0;
+                let queue = {
+                    let mut queue = common.queue.lock();
+                    if queue.is_none() { *queue = Some(metal::queue(&common.state.device)?); }
+                    queue.clone().expect("queue created")
+                };
+                let texture = metal::copy(&common.state.device, &queue, &frame)?;
+                {
+                    let mut slot = if frame.popup { self.popup.lock() } else { self.view.lock() };
+                    slot.texture = Some(texture);
+                    slot.serial += 1;
+                }
+                common.ctx.request_repaint();
+                Ok(())
+            }
+            #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
             { Err("accelerated webview transport isn't supported on this platform".into()) }
         })();
         match result {

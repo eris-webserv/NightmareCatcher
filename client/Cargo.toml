@@ -41,6 +41,11 @@ x11rb = { version = "0.13", features = ["dri3"] }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-io-surface = "0.3"
+objc2 = "0.6"
+objc2-metal = { version = "0.3", default-features = false, features = ["std", "MTLAllocation", "MTLResource", "MTLTexture", "MTLDevice", "MTLPixelFormat", "MTLCommandQueue", "MTLCommandBuffer", "MTLCommandEncoder", "MTLBlitCommandEncoder", "MTLTypes", "objc2-io-surface"] }
+
 [target.'cfg(windows)'.dependencies]
 pollster = "0.4"
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Direct3D12", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_System_Console"] }

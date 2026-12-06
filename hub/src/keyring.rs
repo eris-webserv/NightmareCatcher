@@ -8,7 +8,29 @@ pub fn request(name: &str, action: Action<'_>) -> Result<Secret, String> {
     store(&name, action)
 }
 
-#[cfg(not(windows))]
+// macOS keychain, shows up in Keychain Access as a "byold" password for <account>
+#[cfg(target_os = "macos")]
+fn store(name: &str, action: Action<'_>) -> Result<Secret, String> {
+    use security_framework::passwords::{delete_generic_password, get_generic_password, set_generic_password};
+    use zeroize::Zeroizing;
+    const NOT_FOUND: i32 = -25300; // errSecItemNotFound
+    match action {
+        Action::Save(password) => set_generic_password("byold", name, password.as_bytes()).map(|()| Secret::default())
+            .map_err(|_| "Could not save the password in the macOS keychain.".to_owned()),
+        Action::Load => {
+            let bytes = Zeroizing::new(get_generic_password("byold", name).map_err(|_| "The macOS keychain has no saved password.".to_owned())?);
+            std::str::from_utf8(&bytes).map(|text| Secret::new(text.to_owned())).map_err(|_| "Invalid saved password encoding.".to_owned())
+        }
+        Action::Forget => match delete_generic_password("byold", name) {
+            Ok(()) => Ok(Secret::default()),
+            // nothing saved means it's already forgotten
+            Err(error) if error.code() == NOT_FOUND => Ok(Secret::default()),
+            Err(_) => Err("Could not remove the password from the macOS keychain.".to_owned()),
+        },
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn store(name: &str, action: Action<'_>) -> Result<Secret, String> {
     use std::{io::{Read, Write}, process::{Command, Stdio}};
     use zeroize::Zeroizing;

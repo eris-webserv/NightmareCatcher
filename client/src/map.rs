@@ -653,8 +653,11 @@ impl Render {
 				fs::write(path.join("resources").join(format!("{id}.bin")), bytes)?;
 				pending.extend(icons::needs(bytes));
 			}
-			if let Some(IconSlot::Ready(sheet)) = self.slots.get(&id) {
-				sheet.save(fs::File::create(path.join("decoded").join(format!("{id}.dmi")))?)?;
+			// one sheet the dmi encoder chokes on (zero-width state) shouldn't eat the whole snapshot
+			if let Some(IconSlot::Ready(sheet)) = self.slots.get(&id)
+				&& let Err(error) = sheet.save(fs::File::create(path.join("decoded").join(format!("{id}.dmi")))?)
+			{
+				eprintln!("[render snapshot] skipped decoded {id}: {error}");
 			}
 		}
 		if let (Some(gpu), Some(device)) = (&out.gpu, &self.device) {

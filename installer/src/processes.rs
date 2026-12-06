@@ -6,7 +6,7 @@ mod linux {
         let Some(name) = executable.file_name().and_then(|name| name.to_str()) else { return false; };
         let root: Option<PathBuf> = match name {
             "byold" if executable.parent().and_then(Path::file_name).is_none_or(|name| name != "bin") => executable.parent().map(Path::to_path_buf),
-            "byold" | "nightmarecatcher" => {
+            "byold" | "nightmarecatcher" | "nightmarecatcher-helper" => {
                 let expected = if name == "byold" { "bin" } else { "client" };
                 let Some(parent) = executable.parent().filter(|parent| parent.file_name().is_some_and(|name| name == expected)) else { return false; };
                 parent.parent().and_then(Path::parent).filter(|versions| versions.file_name().is_some_and(|name| name == "versions"))

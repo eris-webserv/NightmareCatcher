@@ -23,7 +23,8 @@ pub struct Browser {
 // the release lands wherever focus went (alt-tab), so give the page its keyups first
 fn refocus(view: &WebView, held: &mut std::collections::BTreeMap<i32, i32>, focused: bool) {
 	for (windows_key_code, native_key_code) in std::mem::take(held) {
-		view.key(&KeyEvent { type_: KeyEventType::KEYUP, windows_key_code, native_key_code, ..Default::default() });
+		let character = crate::keyboard::native_char(native_key_code);
+		view.key(&KeyEvent { type_: KeyEventType::KEYUP, windows_key_code, native_key_code, character, unmodified_character: character, ..Default::default() });
 	}
 	view.focus(focused);
 }
@@ -76,6 +77,7 @@ fn flags(input: &egui::InputState) -> u32 {
 		(m.shift, EventFlags::EVENTFLAG_SHIFT_DOWN),
 		(m.ctrl, EventFlags::EVENTFLAG_CONTROL_DOWN),
 		(m.alt, EventFlags::EVENTFLAG_ALT_DOWN),
+		(m.mac_cmd, EventFlags::EVENTFLAG_COMMAND_DOWN),
 		(p.button_down(PointerButton::Primary), EventFlags::EVENTFLAG_LEFT_MOUSE_BUTTON),
 		(p.button_down(PointerButton::Secondary), EventFlags::EVENTFLAG_RIGHT_MOUSE_BUTTON),
 		(p.button_down(PointerButton::Middle), EventFlags::EVENTFLAG_MIDDLE_MOUSE_BUTTON),
@@ -88,7 +90,7 @@ fn flags(input: &egui::InputState) -> u32 {
 
 impl Browser {
 	pub fn new(name: &str, host: Arc<dyn Host>, fps: u32, background: u32, factory: Option<&crate::dmabuf::Factory>) -> Result<Self, String> {
-		let gpu = factory.filter(|_| cfg!(any(target_os = "linux", windows))).map(crate::dmabuf::Gpu::new);
+		let gpu = factory.filter(|_| cfg!(any(target_os = "linux", windows, target_os = "macos"))).map(crate::dmabuf::Gpu::new);
 		let view = WebView::new(name, host, fps, background, gpu.as_ref().map(crate::dmabuf::Gpu::sink))?;
 		Ok(Self { view, texture: None, popup: None, gpu, cursor: None, held: Default::default(), revision: 0, opened: false, buttons: 0, last_move: None, wheel_remainder: egui::Vec2::ZERO, last: Default::default(), focused: false, shown: false })
 	}
@@ -348,7 +350,8 @@ impl Browser {
 					if let Some(code) = crate::keyboard::key_code(key, physical_key) {
 						let kind = if pressed { KeyEventType::RAWKEYDOWN } else { KeyEventType::KEYUP };
 						let native_key_code = crate::keyboard::native_code(physical_key.unwrap_or(key));
-						view.key(&KeyEvent { type_: kind, windows_key_code: code, native_key_code, modifiers: mods, ..Default::default() });
+						let character = crate::keyboard::native_char(native_key_code);
+						view.key(&KeyEvent { type_: kind, windows_key_code: code, native_key_code, character, unmodified_character: character, modifiers: mods, ..Default::default() });
 						if pressed {
 							self.held.insert(code, native_key_code);
 						} else {

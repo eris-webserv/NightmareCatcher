@@ -8,3 +8,9 @@ description = "CEF with a very WebView2 costume"
 cef = { version = "=156.4.0", default-features = false, features = ["sandbox"] }
 parking_lot = "0.12"
 rfd = "0.15"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+dispatch2 = "0.3"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder"] }
+objc2-io-surface = "0.3"

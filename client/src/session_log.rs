@@ -1,6 +1,14 @@
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
 
+// next to the binary would be inside the signed .app, which breaks its signature, so mac uses the usual logs folder
+#[cfg(target_os = "macos")]
+fn directory() -> std::io::Result<PathBuf> {
+	let home = std::env::var_os("HOME").ok_or_else(|| std::io::Error::other("no home directory"))?;
+	Ok(PathBuf::from(home).join("Library/Logs/NightmareCatcher"))
+}
+
+#[cfg(not(target_os = "macos"))]
 fn directory() -> std::io::Result<PathBuf> {
 	let exe = std::env::current_exe()?;
 	let root = exe
