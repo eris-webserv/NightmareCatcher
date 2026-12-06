@@ -65,6 +65,12 @@ pub fn pair(value: Option<&str>, sep: char) -> Option<[f32; 2]> {
 	Some([a.trim().parse().ok()?, b.trim().parse().ok()?])
 }
 
+// anchor1 and anchor2 as fractions, None when unset or -1 like the skin default
+fn anchors(c: &Control) -> (Option<Vec2>, Option<Vec2>) {
+	let anchor = |key| pair(c.get(key), ',').filter(|a| a[0] >= 0.0 && a[1] >= 0.0).map(|a| vec2(a[0], a[1]) / 100.0);
+	(anchor("anchor1"), anchor("anchor2"))
+}
+
 fn split_top(text: &str, seps: &[char]) -> Vec<String> {
 	let (mut out, mut cur, mut quoted, mut escaped) = (Vec::new(), String::new(), false, false);
 	for c in text.chars() {
@@ -697,9 +703,19 @@ impl Skin {
 			_ => ids
 				.iter()
 				.flat_map(|id| match id.strip_suffix(".*") {
-					Some(window) => self.controls.iter().filter(|c| c.window == window && !c.id.is_empty()).map(|c| (c.name(), c)).collect::<Vec<_>>(),
+					// stock puts the window in front of every id but the window's own (case-insensitive), dots or not.
+					// tgstation has a macro whose id is ".winset :map.right-click=false", and erase_all_macros takes the
+					// first two dot parts of each key as the macro, so without the window it deleted :map and the map went black.
+					// ids that already start with "window." are ours: parse, winclone and parent= store shared ids that way
+					Some(window) => self
+						.controls
+						.iter()
+						.filter(|c| c.window == window && !c.id.is_empty())
+						.map(|c| (if c.id.eq_ignore_ascii_case(window) || c.id.starts_with(&format!("{window}.")) { c.id.clone() } else { format!("{window}.{}", c.id) }, c))
+						.collect::<Vec<_>>(),
 					None => self.find(id).map(|c| (id.to_string(), c)).into_iter().collect(),
 				})
+				// stock writes the key raw and only encodes the value (IFace::ParamsToString)
 				.flat_map(|(key, c)| pairs(c).into_iter().map(move |(p, v)| format!("{key}.{p}={}", url_encode(&v))))
 				.collect::<Vec<_>>()
 				.join(";"),
@@ -717,15 +733,19 @@ impl Skin {
 		if self.scale > 0.0 { self.scale } else { 1.0 }
 	}
 
-	pub fn place(&self, c: &Control, rect: Rect) -> Rect {
-		let s = self.ppp();
-		let area = rect.size() * s;
-		let design = self
-			.controls
+	// the window's skin-file size, or the area it has now when the skin doesn't say
+	fn design(&self, c: &Control, area: Vec2) -> [f32; 2] {
+		self.controls
 			.iter()
 			.find(|w| w.id == c.window && w.window == c.window)
 			.and_then(|w| pair(w.get("size"), 'x'))
-			.unwrap_or([area.x, area.y]);
+			.unwrap_or([area.x, area.y])
+	}
+
+	pub fn place(&self, c: &Control, rect: Rect) -> Rect {
+		let s = self.ppp();
+		let area = rect.size() * s;
+		let design = self.design(c, area);
 		let grow = vec2(area.x - design[0], area.y - design[1]);
 		let pos = pair(c.get("pos"), ',').unwrap_or_default();
 		let mut size = pair(c.get("size"), 'x').unwrap_or_default();
@@ -734,8 +754,7 @@ impl Skin {
 				size[i] = design[i] - pos[i];
 			}
 		}
-		let anchor = |key| pair(c.get(key), ',').filter(|a| a[0] >= 0.0 && a[1] >= 0.0).map(|a| vec2(a[0], a[1]) / 100.0);
-		let (a1, a2) = (anchor("anchor1"), anchor("anchor2"));
+		let (a1, a2) = anchors(c);
 		let tl = Vec2::from(pos) + a1.map_or(Vec2::ZERO, |a| a * grow);
 		let br = match (a1, a2) {
 			(_, Some(a)) => Vec2::from(pos) + Vec2::from(size) + a * grow,
@@ -743,6 +762,36 @@ impl Skin {
 			(None, None) => Vec2::from(pos) + Vec2::from(size),
 		};
 		Rect::from_min_max(rect.min + tl / s, rect.min + br / s).intersect(rect)
+	}
+
+	// a winset pos/size means "this, right now", the same thing winget answers. place() reads them as skin-file
+	// values and adds anchor growth on top, so take off the growth this control has inside parent (its window's
+	// current rect). tgstation sizes the chat browser to its pane this way, and it came out too small.
+	// None leaves the value alone: windows, unparsable values, or no anchor2 for size
+	pub fn unplace(&self, c: &Control, prop: &str, value: &str, parent: Rect) -> Option<String> {
+		if c.id == c.window || c.kind() == "MAIN" {
+			return None;
+		}
+		let area = parent.size() * self.ppp();
+		let design = self.design(c, area);
+		let grow = vec2(area.x - design[0], area.y - design[1]);
+		let (a1, a2) = anchors(c);
+		let a1 = a1.unwrap_or(Vec2::ZERO);
+		match prop {
+			"pos" => {
+				let [x, y] = pair(Some(value), ',')?;
+				let at = vec2(x, y) - a1 * grow;
+				Some(format!("{},{}", at.x.round(), at.y.round()))
+			}
+			"size" => {
+				let [w, h] = pair(Some(value), 'x')?;
+				let extra = (a2? - a1) * grow;
+				// 0 means "to the window edge" in place(), not a size
+				let fix = |v: f32, d: f32| if v == 0.0 { 0.0 } else { (v - d).round() };
+				Some(format!("{}x{}", fix(w, extra.x), fix(h, extra.y)))
+			}
+			_ => None,
+		}
 	}
 
 	pub fn layout(&self, window: &str, rect: Rect, out: &mut Vec<(String, Rect)>) {
@@ -888,6 +937,31 @@ mod tests {
 		skin.winset("default-[0x6000001]", vec![("parent".into(), "default".into()), ("name".into(), "W".into()), ("command".into(), "north".into())]);
 		let macros = params(&skin.winget("default.*", "command", &none), true);
 		assert_eq!(macros, vec![("default.default-[0x6000001].command".into(), "north".into())]);
+	}
+
+	// a winset pos/size has to come back out of layout as exactly that, even after the window grew or shrank
+	#[test]
+	fn winset_geometry_is_where_the_control_ends_up() {
+		let mut skin = Skin::parse(
+			"window \"w\"\n\telem \"w\"\n\t\ttype = MAIN\n\t\tsize = 640x480\n\telem \"out\"\n\t\ttype = BROWSER\n\t\tpos = 100,0\n\t\tsize = 540x480\n\t\tanchor1 = 50,0\n\t\tanchor2 = 100,100\n",
+		);
+		let parent = Rect::from_min_size(Pos2::ZERO, vec2(500.0, 400.0));
+		let c = skin.find("out").unwrap().clone();
+		let pos = skin.unplace(&c, "pos", "120,10", parent).unwrap();
+		let size = skin.unplace(&c, "size", "300x200", parent).unwrap();
+		skin.winset("out", vec![("pos".into(), pos), ("size".into(), size)]);
+		let placed = skin.place(skin.find("out").unwrap(), parent);
+		assert_eq!((placed.min, placed.size()), (pos2(120.0, 10.0), vec2(300.0, 200.0)));
+	}
+
+	// tgstation's erase_all_macros splits each key on '.' and deletes "[1].[2]", which has to stay inside the macro set
+	#[test]
+	fn dotted_macro_ids_keep_their_window_in_winget_keys() {
+		let skin = Skin::parse("macro \"default\"\n\telem \".winset :map.right-click=false\"\n\t\tname = \"SHIFT+UP\"\n\t\tcommand = \".winset :map.right-click=false\"\n");
+		let none = |_: &Control, _: &str| None;
+		// compared as text, since our params() decodes before splitting on '=' and params2list doesn't.
+		// the key stays raw like stock's, so the '=' in it is what params2list splits on
+		assert_eq!(skin.winget("default.*", "command", &none), "default..winset :map.right-click=false.command=.winset+%3amap.right-click%3dfalse");
 	}
 
 	// expected strings are Dream Seeker's answers from seeker-mcp's ds-skin1 capture, for the same .dmf controls

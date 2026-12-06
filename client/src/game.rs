@@ -86,6 +86,9 @@ pub struct Pages {
 	pub popups: Mutex<BTreeSet<String>>,
 	pub config: Mutex<BTreeMap<String, String>>,
 	pub placed: Mutex<BTreeMap<String, Rect>>,
+	// every winset bumps layout_wanted; the UI stores the value its latest layout pass saw in layout_done
+	pub layout_wanted: AtomicU64,
+	pub layout_done: AtomicU64,
 	pub pointer: Mutex<Option<egui::Pos2>>,
 	pub focus: Mutex<String>,
 	pub screen: Mutex<Option<egui::Vec2>>,
@@ -127,17 +130,31 @@ impl Pages {
 		f32::from_bits(self.scale.load(Ordering::Relaxed)).max(0.01)
 	}
 
-	fn live(&self, control: &skin::Control, prop: &str) -> Option<String> {
+	// placed only updates when the UI lays out, but games winget right after a winset and expect the new layout,
+	// like stock answers: tgstation's fit_viewport pushed the splitter past 100% on stale map sizes, and its chat
+	// copied a pane's skin-file size onto browseroutput. while a winset hasn't been laid out yet, run the same
+	// Skin::layout the UI does on the main window's last rect. other windows and popups keep their last rect
+	fn rects(&self, skin: &Skin) -> BTreeMap<String, Rect> {
+		let mut rects = self.placed.lock().clone();
+		if self.layout_done.load(Ordering::Acquire) >= self.layout_wanted.load(Ordering::Acquire) {
+			return rects;
+		}
+		let Some(main) = skin.default_window().map(|c| c.id.clone()) else { return rects };
+		let Some(area) = rects.get(&main).copied() else { return rects };
+		let mut fresh = Vec::new();
+		skin.layout(&main, area, &mut fresh);
+		rects.extend(fresh);
+		rects
+	}
+
+	fn live(&self, control: &skin::Control, prop: &str, rects: &BTreeMap<String, Rect>) -> Option<String> {
 		if prop == "focus" {
 			return Some(self.focus.lock().eq_ignore_ascii_case(&control.name()).to_string());
 		}
 		if matches!(prop, "screen-size" | "screen-pos") && control.kind() == "MAIN" && control.id == control.window && !control.flag("is-pane", false) {
 			return Some(self.global(prop));
 		}
-		let (rect, parent) = {
-			let placed = self.placed.lock();
-			(*placed.get(&control.id)?, placed.get(&control.window).copied())
-		};
+		let (rect, parent) = (*rects.get(&control.id)?, rects.get(&control.window).copied());
 		let s = self.scale();
 		let size = |r: Rect| Some(format!("{}x{}", (r.width() * s).round(), (r.height() * s).round()));
 		match prop {
@@ -265,7 +282,9 @@ impl Pages {
 		if ids.is_empty() {
 			return props.split([';', ',']).map(|p| self.global(p)).collect::<Vec<_>>().join(";");
 		}
-		self.skin.lock().winget(ids, props, &|c, p| self.live(c, p))
+		let skin = self.skin.lock();
+		let rects = self.rects(&skin);
+		skin.winget(ids, props, &|c, p| self.live(c, p, &rects))
 	}
 
 	fn global(&self, name: &str) -> String {
@@ -304,7 +323,8 @@ impl Pages {
 			_ => (control, key),
 		};
 		let skin = self.skin.lock();
-		skin.find(id).map(|c| self.live(c, prop).or_else(|| c.get(prop).map(str::to_owned)).unwrap_or_default()).unwrap_or_default()
+		let rects = self.rects(&skin);
+		skin.find(id).map(|c| self.live(c, prop, &rects).or_else(|| c.get(prop).map(str::to_owned)).unwrap_or_default()).unwrap_or_default()
 	}
 
 	pub fn winset(&self, control: &str, pairs: Vec<(String, String)>) {
@@ -321,11 +341,30 @@ impl Pages {
 				*bits = browser_options(*bits, value);
 			}
 		}
+		let pairs = self.unplace(control, pairs);
 		let commands = self.skin.lock().winset(control, pairs);
+		self.layout_wanted.fetch_add(1, Ordering::AcqRel);
 		for command in commands {
 			self.command(&self.expand(&command, None, &|_| None));
 		}
 		self.changed();
+	}
+
+	// see Skin::unplace
+	fn unplace(&self, control: &str, pairs: Vec<(String, String)>) -> Vec<(String, String)> {
+		let skin = self.skin.lock();
+		let placed = self.rects(&skin);
+		pairs
+			.into_iter()
+			.map(|(key, value)| {
+				let (id, prop) = match key.rsplit_once('.') {
+					Some((id, prop)) if control.is_empty() => (id, prop),
+					_ => (control, key.as_str()),
+				};
+				let converted = skin.find(id).filter(|_| matches!(prop, "size" | "pos")).and_then(|c| skin.unplace(c, prop, &value, *placed.get(&c.window)?));
+				(key, converted.unwrap_or(value))
+			})
+			.collect()
 	}
 
 	pub fn resolve(&self, control: &str, kind: &str) -> String {
@@ -570,7 +609,8 @@ impl Host for Pages {
 			return format!("{{{}}}", fields.join(","));
 		}
 		let skin = self.skin.lock();
-		let live = |c: &skin::Control, p: &str| self.live(c, p);
+		let rects = self.rects(&skin);
+		let live = |c: &skin::Control, p: &str| self.live(c, p, &rects);
 		let object = |fields: Vec<(String, String)>| format!("{{{}}}", fields.iter().map(|(k, v)| format!("{}:{}", js_literal(k), js_literal(v))).collect::<Vec<_>>().join(","));
 		if let Some(window) = id.strip_suffix(".*") {
 			return object(skin.winget_all(window, &live));
@@ -704,6 +744,8 @@ pub fn pages(sender: Sender, world: mpsc::Sender<Input>, address: String, ctx: e
 		popups: Mutex::default(),
 		config: Mutex::default(),
 		placed: Mutex::default(),
+		layout_wanted: AtomicU64::new(0),
+		layout_done: AtomicU64::new(0),
 		pointer: Mutex::default(),
 		focus: Mutex::default(),
 		screen: Mutex::default(),

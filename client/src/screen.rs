@@ -420,6 +420,8 @@ impl Screen {
 		self.claim(ui.ctx());
 		let mut area = ui.available_rect_before_wrap();
 		let mut placed = Vec::new();
+		// read before the skin lock, so this pass's layout includes every winset up to here
+		let wanted = self.pages.layout_wanted.load(std::sync::atomic::Ordering::Acquire);
 		let mut skin = self.pages.skin.lock();
 		skin.fit = self.map.aspect().filter(|_| self.fit);
 		skin.scale = ui.ctx().pixels_per_point();
@@ -453,6 +455,7 @@ impl Screen {
 		shown.extend(self.windows(ui.ctx(), &main, &docs, &mut maps));
 		self.hidden(ui.ctx(), (&main, area), &docs, &shown);
 		self.popups(ui.ctx(), &docs, &mut maps);
+		self.pages.layout_done.store(wanted, std::sync::atomic::Ordering::Release);
 		*self.pages.focus.lock() = self.focused.take().unwrap_or_default();
 		self.prompts(ui.ctx());
 		self.calls();
