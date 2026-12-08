@@ -24,6 +24,7 @@ mod startup;
 mod submission;
 mod status;
 mod ui;
+mod window_icon;
 mod windows;
 
 use std::net::SocketAddr;
@@ -63,7 +64,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 	};
 	let settings = Settings::load();
 	let profile = directories_next::ProjectDirs::from("", "", "NightmareCatcher").ok_or("no home directory")?.data_dir().join("cef");
-	let icon = image::load_from_memory(include_bytes!("../ui/icon.png"))?.into_rgba8();
+	let icon = image::load_from_memory(window_icon::DEFAULT)?.into_rgba8();
 	let mut wgpu_options = egui_wgpu::WgpuConfiguration::default();
 	if let egui_wgpu::WgpuSetup::CreateNew(setup) = &mut wgpu_options.wgpu_setup {
 		setup.instance_descriptor.backends = backends(settings.backend);

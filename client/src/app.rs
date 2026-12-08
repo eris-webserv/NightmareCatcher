@@ -11,7 +11,7 @@ use nc_connection::{
 };
 use nc_launch::Credentials;
 
-use crate::{game, screen::Screen, settings::Settings, ui, windows::Windows};
+use crate::{game, screen::Screen, settings::Settings, ui, window_icon::{self, WindowIcon}, windows::Windows};
 
 pub enum Note {
 	Status(Status),
@@ -41,6 +41,8 @@ pub struct App {
 	device: Option<crate::map::Device>,
 	state: Option<eframe::egui_wgpu::RenderState>,
 	pacer: crate::pacing::Pacer,
+	title: String,
+	icon: WindowIcon,
 	#[cfg(feature = "tracy")]
 	pub frame_capture: crate::frame_capture::Capture,
 }
@@ -85,6 +87,8 @@ impl App {
 			device,
 			state: cc.wgpu_render_state.clone(),
 			pacer: Default::default(),
+			title: "NightmareCatcher".to_owned(),
+			icon: WindowIcon::default(),
 			#[cfg(feature = "tracy")]
 			frame_capture: Default::default(),
 		};
@@ -153,6 +157,27 @@ impl App {
 
 	pub fn reconnect(&mut self) {
 		self.connect(self.guest);
+	}
+
+	// the OS window wears the skin's title and icon like stock does, and ours when there's no skin
+	fn dress_window(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+		let (title, icon) = self.screen.as_ref().and_then(|s| {
+			let skin = s.pages.skin.lock();
+			let main = skin.default_window()?;
+			let get = |key| main.get(key).filter(|v| !v.is_empty()).map(str::to_owned);
+			let world = Some(s.pages.world_name.lock().clone()).filter(|n| !n.is_empty());
+			Some((get("title").or(world), get("icon")))
+		}).unwrap_or_default();
+		let title = title.unwrap_or_else(|| "NightmareCatcher".to_owned());
+		if title != self.title {
+			ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+			self.title = title;
+		}
+		let png = icon.as_ref().zip(self.screen.as_ref()).and_then(|(name, s)| s.pages.assets.lock().get(name).cloned());
+		match (icon, png) {
+			(Some(name), Some(png)) => self.icon.show(ctx, frame, &name, &png),
+			_ => self.icon.show(ctx, frame, "", window_icon::DEFAULT),
+		}
 	}
 
 	fn gpu_failed(&mut self, ctx: &egui::Context) {
@@ -300,11 +325,12 @@ impl eframe::App for App {
 		if let Some(device) = &self.device { device.flush(); }
 	}
 
-	fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+	fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
 		#[cfg(feature = "tracy")]
 		self.frame_capture.begin(ui.ctx());
 		nc_tracy::zone!("App::ui");
 		self.drain();
+		self.dress_window(ui.ctx(), frame);
 		if let Some(to) = self.screen.as_ref().and_then(|s| s.pages.redirect.lock().take()) {
 			self.address = to;
 			self.connect(self.guest);

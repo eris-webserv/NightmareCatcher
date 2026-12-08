@@ -38,7 +38,7 @@ pub fn encode(device: &wgpu::Device, frame: &mut super::egl::Export) -> Result<(
     let desc = hal::TextureDescriptor { label: Some("webview-transfer"), size, mip_level_count: 1, sample_count: 1,
         dimension: wgpu::TextureDimension::D2, format: wgpu::TextureFormat::Rgba8Unorm, usage: wgpu::TextureUses::COPY_SRC,
         memory_flags: hal::MemoryFlags::empty(), view_formats: vec![] };
-    let source = unsafe { raw.texture_from_dmabuf_fd(frame.fd.take().ok_or("transfer buffer wasn't exported")?, &desc, 0, frame.stride.into(), 0) }
+    let source = unsafe { raw.texture_from_dmabuf_fd(frame.fd.take().ok_or("transfer buffer wasn't exported")?, &desc, frame.modifier, frame.stride.into(), 0) }
         .map_err(|e| format!("importing the explicit transfer DMA-BUF: {e:?}"))?;
     let result = (|| {
         let dest_desc = hal::TextureDescriptor { usage: wgpu::TextureUses::COPY_DST | wgpu::TextureUses::COPY_SRC | wgpu::TextureUses::RESOURCE, ..desc };

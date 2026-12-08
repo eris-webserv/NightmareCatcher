@@ -1141,11 +1141,15 @@ impl Screen {
 				browser.view.set_options(bits);
 			}
 		}
-		let pending = std::mem::take(&mut *self.pages.calls.lock());
-		for (control, function, text) in pending {
-			if let Some(b) = self.browsers.get(&control).filter(|b| b.view.loaded()) {
-				b.view.call(&function, &text);
+		// a page still loading keeps its calls: its scripts can be up and talking to the server long before
+		// load end (tgui waits on a github.io iframe), so the replies arrive before it counts as loaded
+		self.pages.calls.lock().retain(|(control, function, text)| {
+			let Some(b) = self.browsers.get(control) else { return false };
+			if !b.view.loaded() {
+				return true;
 			}
-		}
+			b.view.call(function, text);
+			false
+		});
 	}
 }

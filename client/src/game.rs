@@ -112,6 +112,8 @@ pub struct Pages {
 	world: mpsc::Sender<Input>,
 	pub address: String,
 	pub hub: Mutex<String>,
+	// the OS window title when the skin leaves it blank, like stock
+	pub world_name: Mutex<String>,
 	pub storage_dir: Option<PathBuf>,
 	ctx: egui::Context,
 }
@@ -770,6 +772,7 @@ pub fn pages(sender: Sender, world: mpsc::Sender<Input>, address: String, ctx: e
 		world,
 		address,
 		hub: Mutex::default(),
+		world_name: Mutex::default(),
 		storage_dir,
 		ctx,
 	})
@@ -1114,7 +1117,7 @@ impl Handler for World {
 		p.shown("BROWSER", browser.is_some_and(|b| p.docs.lock().contains_key(&b)));
 		p.shown("INFO", p.has_info());
 		p.shown("MAP", self.state.player.is_some());
-		self.images = p.skin.lock().controls.iter().filter_map(|c| c.get("image")).filter(|i| !i.is_empty()).map(str::to_owned).collect();
+		self.images = p.skin.lock().controls.iter().flat_map(|c| [c.get("image"), c.get("icon")]).flatten().filter(|i| !i.is_empty()).map(str::to_owned).collect();
 		self.images_at = usize::MAX;
 		self.skin_images();
 		p.changed();
@@ -1132,6 +1135,11 @@ impl Handler for World {
 
 	fn hub(&mut self, path: String) {
 		*self.pages.hub.lock() = path;
+	}
+
+	fn world_name(&mut self, name: String) {
+		*self.pages.world_name.lock() = name;
+		self.pages.changed();
 	}
 
 	fn link(&mut self, url: String) {

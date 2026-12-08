@@ -2850,6 +2850,7 @@ dependencies = [
  "wayland-client",
  "wayland-protocols",
  "windows 0.62.2",
+ "winit",
  "winresource",
  "x11rb",
 ]

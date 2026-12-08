@@ -1,4 +1,4 @@
-use std::{ffi::c_void, fs::File, os::fd::{AsRawFd, FromRawFd, OwnedFd}, sync::Arc};
+use std::{cell::Cell, ffi::c_void, fs::File, os::fd::{AsRawFd, FromRawFd, OwnedFd}, sync::Arc};
 use glow::HasContext;
 use khronos_egl as egl;
 use libloading::Library;
@@ -10,6 +10,7 @@ type ImageTarget = unsafe extern "system" fn(u32, *mut c_void);
 struct Native {
     device: *mut c_void,
     create: unsafe extern "C" fn(*mut c_void, u32, u32, u32, *const u64, u32, u32) -> *mut c_void,
+    create_any: unsafe extern "C" fn(*mut c_void, u32, u32, u32, u32) -> *mut c_void,
     destroy_buffer: Destroy,
     destroy_device: Destroy,
     fd: unsafe extern "C" fn(*mut c_void) -> i32,
@@ -27,6 +28,7 @@ impl Native {
             let library = Library::new("libgbm.so.1").map_err(|e| e.to_string())?;
             let create_device = *library.get::<unsafe extern "C" fn(i32) -> *mut c_void>(b"gbm_create_device\0").map_err(|e| e.to_string())?;
             let create = *library.get(b"gbm_bo_create_with_modifiers2\0").map_err(|e| e.to_string())?;
+            let create_any = *library.get(b"gbm_bo_create\0").map_err(|e| e.to_string())?;
             let destroy_buffer = *library.get(b"gbm_bo_destroy\0").map_err(|e| e.to_string())?;
             let destroy_device = *library.get(b"gbm_device_destroy\0").map_err(|e| e.to_string())?;
             let fd = *library.get(b"gbm_bo_get_fd\0").map_err(|e| e.to_string())?;
@@ -35,7 +37,7 @@ impl Native {
             let planes = *library.get(b"gbm_bo_get_plane_count\0").map_err(|e| e.to_string())?;
             let device = create_device(file.as_raw_fd());
             if device.is_null() { return Err("couldn't open the native GBM device".into()); }
-            Ok(Arc::new(Self { device, create, destroy_buffer, destroy_device, fd, stride, modifier, planes, _file: file, _library: library }))
+            Ok(Arc::new(Self { device, create, create_any, destroy_buffer, destroy_device, fd, stride, modifier, planes, _file: file, _library: library }))
         }
     }
 }
@@ -46,6 +48,7 @@ pub(super) struct Export {
     pub fd: Option<OwnedFd>,
     pub size: [u32; 2],
     pub stride: u32,
+    pub modifier: u64,
 }
 
 struct Buffer<'a> { bo: *mut c_void, native: &'a Native }
@@ -102,6 +105,7 @@ pub(super) struct Bridge {
     vao: glow::NativeVertexArray,
     region: glow::NativeUniformLocation,
     modifiers: bool,
+    linear: Cell<bool>,
 }
 
 // the context is detached between calls and access is serialized by a mutex
@@ -148,7 +152,7 @@ impl Bridge {
         }})();
         let (region, vao) = match result { Ok(value) => value, Err(error) => { unsafe { gl.delete_program(program) }; return Err(error); } };
         drop(_current);
-        Ok(Self { gl, context, target, program, vao, region, modifiers })
+        Ok(Self { gl, context, target, program, vao, region, modifiers, linear: Cell::new(true) })
     }
 
     fn image(&self, objects: &mut Objects<'_>, size: [u32; 2], fourcc: u32, planes: &[(i32, u64, u32)], modifier: u64) -> Result<glow::NativeTexture, String> {
@@ -184,18 +188,23 @@ impl Bridge {
         let _current = self.context.current()?;
         let [x, y, w, h] = frame.visible;
         let native = &self.context.native;
-        let bo = unsafe { (native.create)(native.device, w, h, u32::from_le_bytes(*b"AB24"), &0, 1, 4) };
-        if bo.is_null() { return Err(format!("allocating a renderable linear transfer buffer: {}", std::io::Error::last_os_error())); }
+        let format = u32::from_le_bytes(*b"AB24");
+        // nvidia's gbm says EINVAL to linear + rendering (linear is import-only there), so let it pick its own tiled layout and pass that modifier along
+        let bo = unsafe {
+            let linear = if self.linear.get() { (native.create)(native.device, w, h, format, &0, 1, 4) } else { std::ptr::null_mut() };
+            if linear.is_null() { self.linear.set(false); (native.create_any)(native.device, w, h, format, 4) } else { linear }
+        };
+        if bo.is_null() { return Err(format!("allocating a renderable transfer buffer: {}", std::io::Error::last_os_error())); }
         let _buffer = Buffer { bo, native };
-        let mut export = Export { fd: None, size: [w, h], stride: unsafe { (native.stride)(bo) } };
-        if unsafe { (native.modifier)(bo) != 0 || (native.planes)(bo) != 1 } { return Err("GBM didn't provide the requested explicit linear transfer layout".into()); }
+        let mut export = Export { fd: None, size: [w, h], stride: unsafe { (native.stride)(bo) }, modifier: unsafe { (native.modifier)(bo) } };
+        if export.modifier == super::MOD_INVALID || unsafe { (native.planes)(bo) } != 1 { return Err("GBM didn't provide an explicit single-plane transfer layout".into()); }
         let fd = unsafe { (native.fd)(bo) };
         if fd < 0 { return Err("exporting the transfer DMA-BUF failed".into()); }
         export.fd = Some(unsafe { OwnedFd::from_raw_fd(fd) });
         let mut objects = Objects { context: &self.context, gl: &self.gl, images: vec![], textures: vec![], framebuffers: vec![] };
         let planes: Vec<_> = frame.planes.iter().map(|p| (p.fd.as_raw_fd(), p.offset, p.stride)).collect();
         let source = self.image(&mut objects, frame.coded, u32::from_le_bytes(if frame.bgra { *b"AR24" } else { *b"AB24" }), &planes, frame.modifier)?;
-        let dest = self.image(&mut objects, [w, h], u32::from_le_bytes(*b"AB24"), &[(fd, 0, export.stride)], 0)?;
+        let dest = self.image(&mut objects, [w, h], u32::from_le_bytes(*b"AB24"), &[(fd, 0, export.stride)], export.modifier)?;
         unsafe {
             let framebuffer = self.gl.create_framebuffer()?;
             objects.framebuffers.push(framebuffer);

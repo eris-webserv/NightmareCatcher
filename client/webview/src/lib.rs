@@ -113,6 +113,14 @@ impl Drop for Runtime {
 		// on mac nothing pumps CEF once the window is gone, so the close_browser calls from dropped webviews never finish without this
 		#[cfg(target_os = "macos")]
 		mac::drain(|| VIEWS.lock().iter().filter_map(Weak::upgrade).all(|v| v.closed.load(Ordering::Acquire)));
+		// elsewhere CEF's own thread finishes the closes, but shutting down before it has crashes on that thread
+		#[cfg(not(target_os = "macos"))]
+		{
+			let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+			while !VIEWS.lock().iter().filter_map(Weak::upgrade).all(|v| v.closed.load(Ordering::Acquire)) && std::time::Instant::now() < deadline {
+				std::thread::sleep(std::time::Duration::from_millis(10));
+			}
+		}
 		shutdown();
 	}
 }
