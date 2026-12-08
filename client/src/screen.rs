@@ -945,7 +945,7 @@ impl Screen {
 		// before the command, which often reads is-checked back
 		self.pages.skin.lock().press(&control.name());
 		if let Some(command) = control.get("command").filter(|c| !c.is_empty()) {
-			self.pages.command(command);
+			self.pages.command(&self.pages.expand(command, Some(&control.name()), &|_| None));
 		}
 	}
 
@@ -1070,7 +1070,7 @@ impl Screen {
 						.lock()
 						.controls
 						.iter()
-						.filter(|c| c.window == *id && c.id != *id && !matches!(c.kind(), "MACRO" | "MAIN" | "BROWSER") && c.visible())
+						.filter(|c| c.window == *id && c.id != *id && !matches!(c.kind(), "MACRO" | "MENU" | "MAIN" | "BROWSER") && c.visible())
 						.map(|c| {
 							let at = egui::Vec2::from(skin::pair(c.get("pos"), ',').unwrap_or_default()) / scale;
 							let size = egui::Vec2::from(skin::pair(c.get("size"), 'x').unwrap_or_default()) / scale;

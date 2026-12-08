@@ -467,6 +467,7 @@ impl Pages {
 					let _ = self.world.send(Input::ParticleBatch(target, leading_int(count.trim())));
 				}
 			}
+			".screenshot" => {}
 			".url" => self.link("", unquote_arg(rest)),
 			".reconnect" => {
 				*self.redirect.lock() = Some(self.address.clone());

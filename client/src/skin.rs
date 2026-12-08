@@ -51,6 +51,7 @@ fn unquote(raw: &str) -> String {
 		match c {
 			'\\' => match chars.next() {
 				Some('n') => out.push('\n'),
+				Some('t') => out.push('\t'),
 				Some(c) => out.push(c),
 				None => {}
 			},
@@ -58,6 +59,20 @@ fn unquote(raw: &str) -> String {
 		}
 	}
 	out
+}
+
+// a menu item's name: "&" marks a mnemonic ("&&" is a real one), a tab splits off the shortcut text, which is only a label
+pub fn menu_label(name: &str) -> (String, &str) {
+	let (label, shortcut) = name.split_once('\t').unwrap_or((name, ""));
+	let mut out = String::with_capacity(label.len());
+	let mut chars = label.chars().peekable();
+	while let Some(c) = chars.next() {
+		if c == '&' && chars.next_if_eq(&'&').is_none() {
+			continue;
+		}
+		out.push(c);
+	}
+	(out, shortcut)
 }
 
 pub fn pair(value: Option<&str>, sep: char) -> Option<[f32; 2]> {
@@ -280,6 +295,9 @@ impl Skin {
 				"macro" => {
 					props.insert("type".into(), "MACRO".into());
 				}
+				"menu" => {
+					props.insert("type".into(), "MENU".into());
+				}
 				_ => return,
 			}
 			skin.controls.push(Control { id, window: name.to_owned(), props });
@@ -296,6 +314,7 @@ impl Skin {
 				block = match kind {
 					"window" => "window",
 					"macro" => "macro",
+					"menu" => "menu",
 					_ => "",
 				};
 				name = unquote(rest);
@@ -310,7 +329,7 @@ impl Skin {
 		let shared: Vec<usize> = (0..skin.controls.len())
 			.filter(|&i| {
 				let c = &skin.controls[i];
-				c.id != c.window && c.kind() != "MACRO" && skin.controls.iter().any(|o| o.id == c.id && o.window != c.window)
+				c.id != c.window && !matches!(c.kind(), "MACRO" | "MENU") && skin.controls.iter().any(|o| o.id == c.id && o.window != c.window)
 			})
 			.collect();
 		for i in shared {
@@ -326,8 +345,31 @@ impl Skin {
 
 	// a button click: pushbox and checkbox flip, a radio checks itself and clears the rest of its group in that window
 	pub fn press(&mut self, button: &str) {
-		let Some(i) = self.index(button) else { return };
+		if let Some(i) = self.index(button) {
+			self.press_at(i);
+		}
+	}
+
+	// menu items mostly have no id, so the menu bar presses by position
+	pub fn press_at(&mut self, i: usize) {
 		let (window, group) = (self.controls[i].window.clone(), self.controls[i].get("group").unwrap_or_default().to_owned());
+		if self.controls[i].kind() == "MENU" {
+			if !self.controls[i].flag("can-check", false) {
+				return;
+			}
+			let category = self.controls[i].get("category").unwrap_or_default().to_owned();
+			let on = !self.controls[i].flag("is-checked", false);
+			if group.is_empty() {
+				self.controls[i].props.insert("is-checked".into(), on.to_string());
+				return;
+			}
+			for (j, c) in self.controls.iter_mut().enumerate() {
+				if c.window == window && c.kind() == "MENU" && c.get("group").unwrap_or_default() == group && c.get("category").unwrap_or_default().eq_ignore_ascii_case(&category) {
+					c.props.insert("is-checked".into(), (j == i).to_string());
+				}
+			}
+			return;
+		}
 		match self.controls[i].get("button-type").unwrap_or("pushbutton") {
 			"pushbox" | "checkbox" => {
 				let on = !self.controls[i].flag("is-checked", false);
@@ -364,6 +406,7 @@ impl Skin {
 		match self.find(id) {
 			Some(c) => c.kind(),
 			None if self.macro_sets().iter().any(|s| s.eq_ignore_ascii_case(id)) => "MACRO",
+			None if self.controls.iter().any(|c| c.kind() == "MENU" && c.window.eq_ignore_ascii_case(id)) => "MENU",
 			None => "",
 		}
 	}
@@ -429,7 +472,37 @@ impl Skin {
 		self.index(id).map(|i| &mut self.controls[i])
 	}
 
+	// items of a menu, in order, that sit directly under parent (None: the bar itself).
+	// a .dmf names its parent by "category" text, runtime winsets use the parent's id
+	pub fn menu_children(&self, menu: &str, parent: Option<&Control>) -> Vec<usize> {
+		let under = |category: &str| match parent {
+			None => category.is_empty(),
+			Some(p) => !category.is_empty() && ((!p.id.is_empty() && category.eq_ignore_ascii_case(&p.id)) || category.eq_ignore_ascii_case(p.get("name").unwrap_or_default())),
+		};
+		let items = self.controls.iter().enumerate().filter(|(_, c)| c.kind() == "MENU" && c.window.eq_ignore_ascii_case(menu));
+		items.filter(|(_, c)| under(c.get("category").unwrap_or_default())).map(|(i, _)| i).collect()
+	}
+
+	// index= is 1-based among the item's siblings, 0 or less leaves it alone, past the end means last
+	fn move_menu_item(&mut self, i: usize, value: &str) {
+		let Some(n) = value.trim().parse::<usize>().ok().filter(|&n| n > 0) else { return };
+		let item = self.controls.remove(i);
+		let category = item.get("category").unwrap_or_default().to_owned();
+		let siblings: Vec<usize> = (0..self.controls.len())
+			.filter(|&j| {
+				let c = &self.controls[j];
+				c.kind() == "MENU" && c.window == item.window && c.get("category").unwrap_or_default().eq_ignore_ascii_case(&category)
+			})
+			.collect();
+		let at = siblings.get(n - 1).copied().unwrap_or_else(|| siblings.last().map_or(self.controls.len(), |&last| last + 1));
+		self.controls.insert(at, item);
+	}
+
 	fn index(&self, id: &str) -> Option<usize> {
+		// an id-less control's name ends in "." and would tail-match an empty id
+		if id.is_empty() {
+			return None;
+		}
 		// ":map" is the default control of that type
 		if let Some(kind) = id.strip_prefix(':') {
 			let kind = kind.to_ascii_uppercase();
@@ -487,13 +560,28 @@ impl Skin {
 					}
 				} else if self.find(&id).is_none() {
 					let window = self.controls.iter().any(|c| c.window == value && c.kind() == "MAIN");
-					let props = if window { Props::new() } else { Props::from([("type".into(), "MACRO".into())]) };
+					let menu_item = self.find(&value).filter(|c| c.kind() == "MENU").map(|c| (c.window.clone(), c.id.clone()));
+					let (home, props) = if window {
+						(value.clone(), Props::new())
+					} else if self.controls.iter().any(|c| c.kind() == "MENU" && c.window.eq_ignore_ascii_case(&value)) {
+						(value.clone(), Props::from([("type".into(), "MENU".into())]))
+					} else if let Some((menu, parent)) = menu_item {
+						(menu, Props::from([("type".into(), "MENU".into()), ("category".into(), parent)]))
+					} else {
+						(value.clone(), Props::from([("type".into(), "MACRO".into())]))
+					};
 					let taken = self.controls.iter().any(|c| c.id == short);
 					let id = if taken && window { format!("{value}.{short}") } else { short.to_owned() };
-					self.controls.push(Control { id, window: value.clone(), props });
+					self.controls.push(Control { id, window: home, props });
 				}
 			}
 			let value = if prop == "type" { value.to_ascii_uppercase() } else { value };
+			if prop == "index"
+				&& let Some(i) = self.index(&id).filter(|&i| self.controls[i].kind() == "MENU")
+			{
+				self.move_menu_item(i, &value);
+				continue;
+			}
 			if let Some(c) = self.find_mut(&id) {
 				if prop == "command" && c.kind() == "INPUT" && c.get("text").unwrap_or_default() == input_prompt(c.get("command").unwrap_or_default()) {
 					c.props.insert("text".into(), input_prompt(&value).to_owned());
@@ -594,6 +682,11 @@ const COMMON: &[(&str, &str)] = &[
 
 const MACRO: &[(&str, &str)] = &[("runtime", "false"), ("name", ""), ("command", ""), ("is-disabled", "false"), ("map-to", ""), ("pass-through", "false")];
 
+const MENU: &[(&str, &str)] = &[
+	("runtime", "false"), ("name", ""), ("command", ""), ("category", ""), ("index", "0"), ("is-checked", "false"), ("can-check", "false"), ("group", ""),
+	("is-disabled", "false"), ("saved-params", "is-checked"),
+];
+
 fn own_params(kind: &str) -> &'static [(&'static str, &'static str)] {
 	match kind {
 		"MAP" => &[("icon-size", "0"), ("text-mode", "false"), ("letterbox", "true"), ("zoom", "0"), ("zoom-mode", "normal"), ("view-size", "0x0"), ("on-show", ""), ("on-hide", ""), ("style", "")],
@@ -626,8 +719,10 @@ fn own_params(kind: &str) -> &'static [(&'static str, &'static str)] {
 }
 
 fn params_of(kind: &str) -> Vec<(&'static str, &'static str)> {
-	if kind == "MACRO" {
-		return MACRO.to_vec();
+	match kind {
+		"MACRO" => return MACRO.to_vec(),
+		"MENU" => return MENU.to_vec(),
+		_ => {}
 	}
 	let common = COMMON.iter().map(|&(p, default)| {
 		let default = match (kind, p) {
@@ -652,7 +747,7 @@ fn is_text(param: &str) -> bool {
 		|| matches!(
 			param,
 			"font-family" | "font-style" | "tab-font-family" | "tab-font-style" | "saved-params" | "title" | "icon" | "image" | "macro" | "menu"
-				| "left" | "right" | "text" | "command" | "group" | "style" | "tabs" | "current-tab" | "name" | "map-to"
+				| "left" | "right" | "text" | "command" | "group" | "style" | "tabs" | "current-tab" | "name" | "map-to" | "category"
 		)
 }
 
@@ -1044,6 +1139,55 @@ window "inputbuttons"
 		assert_eq!(run("a.b=true c.d=0,30", false), pairs(&[("a.b", "true"), ("c.d", "0,30")]));
 		assert_eq!(run("input.focus=true ; input.text=t", true), pairs(&[("input.focus", "true"), ("input.text", "t")]));
 		assert_eq!(run("t.is-checked=true ? g.text=On x.y=1 : g.text=Off", false), pairs(&[("g.text", "On"), ("x.y", "1")]));
+	}
+
+	// Monkestation's menu block, then the winsets its initialize_menus runs for the Admin menu and for Help's position
+	#[test]
+	fn monkestation_menu_bar() {
+		let mut skin = Skin::parse(
+			r#"menu "menu"
+	elem
+		name = "&File"
+		command = ""
+	elem
+		name = "&Quick screenshot\tF2"
+		command = ".screenshot auto"
+		category = "&File"
+	elem
+		name = ""
+		category = "&File"
+	elem "help-menu"
+		name = "&Help"
+		command = ""
+	elem
+		name = "&Hotkeys"
+		command = "Hotkeys-Help"
+		category = "&Help"
+	elem  "Use Internet Routing Relay"
+		name = "Internet Routing Relays"
+		command = "internet-routing-relays"
+window "mainwindow"
+	elem "mainwindow"
+		type = MAIN
+		menu = "menu"
+"#,
+		);
+		skin.winset("/datum/verbs/menu/Admin", vec![("parent".into(), "menu".into()), ("name".into(), "Admin".into())]);
+		skin.winset("/datum/verbs/menu/Admin/verb", vec![("parent".into(), "/datum/verbs/menu/Admin".into()), ("name".into(), "Player Panel".into())]);
+		skin.winset("help-menu", vec![("index".into(), "1000".into())]);
+
+		let name = |skin: &Skin, i: usize| skin.controls[i].get("name").unwrap_or_default().to_owned();
+		let bar = skin.menu_children("menu", None);
+		let labels: Vec<String> = bar.iter().map(|&i| menu_label(&name(&skin, i)).0).collect();
+		assert_eq!(labels, ["File", "Internet Routing Relays", "Admin", "Help"]);
+
+		let file = skin.menu_children("menu", Some(&skin.controls[bar[0]]));
+		assert_eq!(menu_label(&name(&skin, file[0])), ("Quick screenshot".to_owned(), "F2"));
+		assert_eq!(name(&skin, file[1]), "");
+
+		let admin = skin.menu_children("menu", Some(&skin.controls[bar[2]]));
+		assert_eq!(admin.iter().map(|&i| name(&skin, i)).collect::<Vec<_>>(), ["Player Panel"]);
+		assert_eq!(skin.exists("menu"), "MENU");
 	}
 
 	#[test]

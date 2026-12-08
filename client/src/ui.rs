@@ -3,7 +3,9 @@ use nc_connection::session::Status;
 
 use crate::{
 	app::App,
+	game::Pages,
 	settings::{Settings, Theme},
+	skin::{Skin, menu_label},
 };
 
 pub fn fonts(ctx: &egui::Context) {
@@ -132,8 +134,56 @@ pub fn top_bar(app: &mut App, ui: &mut egui::Ui) {
 					app.windows.about = true;
 				}
 			});
+			if app.joined && let Some(pages) = app.screen.as_ref().map(|s| s.pages.clone()) {
+				ui.separator();
+				game_menu(ui, &pages);
+			}
 		});
 	});
+}
+
+// the menu the game's skin gives its main window (File, Help, ...)
+fn game_menu(ui: &mut egui::Ui, pages: &Pages) {
+	let mut skin = pages.skin.lock();
+	let Some(menu) = skin.default_window().and_then(|w| w.get("menu")).filter(|m| !m.is_empty()).map(str::to_owned) else { return };
+	let mut clicked = None;
+	menu_items(ui, &skin, &menu, None, 0, &mut clicked);
+	let Some(i) = clicked else { return };
+	skin.press_at(i);
+	let item = &skin.controls[i];
+	let (command, own) = (item.get("command").unwrap_or_default().to_owned(), item.id.clone());
+	// the lock has to go first: expanding [[...]] and running .winset both lock the skin again
+	drop(skin);
+	if !command.is_empty() {
+		pages.command(&pages.expand(&command, Some(own.as_str()).filter(|id| !id.is_empty()), &|_| None));
+	}
+}
+
+fn menu_items(ui: &mut egui::Ui, skin: &Skin, menu: &str, parent: Option<usize>, depth: u8, clicked: &mut Option<usize>) {
+	for i in skin.menu_children(menu, parent.map(|p| &skin.controls[p])) {
+		let item = &skin.controls[i];
+		let name = item.get("name").unwrap_or_default();
+		if name.is_empty() {
+			if parent.is_some() {
+				ui.separator();
+			}
+			continue;
+		}
+		let (label, shortcut) = menu_label(name);
+		// a category that points back at itself would recurse forever
+		if depth < 8 && !skin.menu_children(menu, Some(item)).is_empty() {
+			ui.menu_button(label, |ui| menu_items(ui, skin, menu, Some(i), depth + 1, clicked));
+			continue;
+		}
+		let mut button = egui::Button::new(label).selected(item.flag("is-checked", false));
+		if !shortcut.is_empty() {
+			button = button.shortcut_text(shortcut);
+		}
+		if ui.add_enabled(!item.flag("is-disabled", false), button).clicked() {
+			*clicked = Some(i);
+			ui.close();
+		}
+	}
 }
 
 pub fn status_bar(app: &mut App, ui: &mut egui::Ui) {
