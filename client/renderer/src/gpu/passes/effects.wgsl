@@ -193,22 +193,32 @@ fn fs_fx_line(in: VOut) -> @location(0) vec4<f32> {
 	let n = P.ints.x;
 	let kind = P.ints.y;
 	let v = P.v[11];
+	let dims = vec2<f32>(frame.w, frame.h);
+	let origin = bx_origin();
+	let size = P.bx.zw - P.bx.xy;
+	let lo = max(origin, vec2<f32>(0.0));
+	let hi = min(origin + ceil(size), dims);
+	if lo.x >= hi.x || lo.y >= hi.y {
+		return vec4<f32>(0.0);
+	}
 	var c: vec4<f32>;
 	if kind == 0 {
-		c = lin_b(uv) * nth(0, 10);
+		c = sample_rect_2d(src_tex, origin + uv, lo, hi, dims) * nth(0, 10);
 		for (var i = 1; i < 10; i++) {
 			if i >= n {
 				break;
 			}
 			let d = v.xy * nth(0, i);
-			c += (lin_b(uv - d) + lin_b(uv + d)) * nth(0, 10 + i);
+			c += (sample_rect_2d(src_tex, origin + uv - d, lo, hi, dims)
+				+ sample_rect_2d(src_tex, origin + uv + d, lo, hi, dims)) * nth(0, 10 + i);
 		}
 		return c;
 	}
+	let uv_max = max(floor(size) - 0.5, vec2<f32>(0.5));
 	var d = uv - v.xy;
 	let len = max(length(d), 0.0001);
 	d = d * (max(len - v.z, 0.0) / len);
-	c = lin_c(uv) * nth(0, 10);
+	c = sample_rect_2d(src_tex, origin + clamp(uv, vec2<f32>(0.5), uv_max), lo, hi, dims) * nth(0, 10);
 	let o0 = uv - d;
 	let sd = vec2<f32>(d.y, -d.x);
 	for (var i = 1; i < 10; i++) {
@@ -216,10 +226,16 @@ fn fs_fx_line(in: VOut) -> @location(0) vec4<f32> {
 			break;
 		}
 		if kind == 1 {
-			c += (lin_c(uv - d * nth(0, i)) + lin_c(uv + d * nth(0, i))) * nth(0, 10 + i);
+			let d_i = d * nth(0, i);
+			let p0 = origin + clamp(uv - d_i, vec2<f32>(0.5), uv_max);
+			let p1 = origin + clamp(uv + d_i, vec2<f32>(0.5), uv_max);
+			c += (sample_rect_2d(src_tex, p0, lo, hi, dims) + sample_rect_2d(src_tex, p1, lo, hi, dims)) * nth(0, 10 + i);
 		} else {
 			let p = o0 + d * nth(5, i);
-			c += (lin_c(p - sd * nth(8, i)) + lin_c(p + sd * nth(8, i))) * nth(0, 10 + i);
+			let sd_i = sd * nth(8, i);
+			let p0 = origin + clamp(p - sd_i, vec2<f32>(0.5), uv_max);
+			let p1 = origin + clamp(p + sd_i, vec2<f32>(0.5), uv_max);
+			c += (sample_rect_2d(src_tex, p0, lo, hi, dims) + sample_rect_2d(src_tex, p1, lo, hi, dims)) * nth(0, 10 + i);
 		}
 	}
 	return c;

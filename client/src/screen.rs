@@ -24,6 +24,7 @@ pub struct Screen {
 	status: crate::status::Tracker,
 	hover: Option<crate::status::Hover>,
 	open_windows: std::collections::BTreeSet<String>,
+	open_popups: std::collections::BTreeSet<String>,
 	focus_next: Option<egui::Id>,
 	focused: Option<String>,
 	menu: Option<crate::game::Menu>,
@@ -236,6 +237,7 @@ impl Screen {
 			status: crate::status::Tracker::default(),
 			hover: None,
 			open_windows: Default::default(),
+			open_popups: Default::default(),
 			focus_next: None,
 			focused: None,
 			menu: None,
@@ -983,6 +985,7 @@ impl Screen {
 		let icon = if cfg!(feature = "debug") { self.icon(ctx) } else { None };
 		let animation = self.animation;
 		self.animations.begin();
+		self.open_popups.retain(|id| docs.get(id).is_some_and(|d| d.popup.is_some()));
 		for (id, doc) in docs {
 			let Some(popup) = &doc.popup else { continue };
 			let window = self.pages.skin.lock().find(id).cloned();
@@ -1008,6 +1011,7 @@ impl Screen {
 				}
 				self.pages.placed.lock().insert(id.clone(), rect);
 				self.pages.frames.lock().insert(id.clone(), Rect::from_min_size(at, frame));
+				self.open_popups.remove(id);
 				continue;
 			}
 			let mut moved = None;
@@ -1060,6 +1064,14 @@ impl Screen {
 					if let Some(browser) = self.browser(id) {
 						browser.open(&doc.file, doc.revision);
 						browser.show(ui, rect, egui::Id::unique(("browser", id)));
+					}
+					// like a skin window, a popup takes the keyboard when it shows (tgui's key capture prompt waits on that)
+					let asked = get("focus").is_some_and(|v| matches!(v.as_str(), "true" | "1"));
+					if self.open_popups.insert(id.clone()) || asked {
+						ui.memory_mut(|m| m.request_focus(egui::Id::unique(("browser", id))));
+					}
+					if asked && let Some(c) = self.pages.skin.lock().find_mut(id) {
+						c.props.remove("focus");
 					}
 					if ui.memory(|m| m.has_focus(egui::Id::unique(("browser", id)))) {
 						self.focused = Some(self.pages.skin.lock().find(id).map_or_else(|| id.clone(), skin::Control::name));

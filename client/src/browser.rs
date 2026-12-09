@@ -29,6 +29,39 @@ fn refocus(view: &WebView, held: &mut std::collections::BTreeMap<i32, i32>, focu
 	view.focus(focused);
 }
 
+fn wayland() -> bool {
+	cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_some()
+}
+
+fn paste(view: &WebView, text: &str) {
+	if wayland() {
+		view.insert_text(text);
+	} else {
+		view.paste();
+	}
+}
+
+const MENU_CUT: i32 = 112;
+const MENU_COPY: i32 = 113;
+const MENU_PASTE: i32 = 114;
+
+fn copy(ctx: &egui::Context, view: &WebView, cut: bool) {
+	match (wayland(), cut) {
+		(false, true) => view.cut(),
+		(false, false) => view.copy(),
+		(true, _) => {
+			let text = view.selection();
+			if text.is_empty() {
+				return;
+			}
+			ctx.copy_text(text);
+			if cut {
+				view.cut();
+			}
+		}
+	}
+}
+
 fn icon(cursor: CursorType) -> egui::CursorIcon {
 	use egui::CursorIcon as I;
 	match cursor {
@@ -249,8 +282,27 @@ impl Browser {
 			let away = ctx.input(|i| i.key_pressed(Key::Escape) || i.pointer.any_pressed() && !shown.response.contains_pointer());
 			shown.inner.map(Some).or(away.then_some(None))
 		});
-		if let Some(choice) = picked.flatten() {
+		let Some(choice) = picked.flatten() else { return };
+		if !wayland() {
 			self.view.pick(choice);
+			return;
+		}
+		match choice {
+			Some(MENU_CUT) => {
+				self.view.pick(None);
+				copy(ctx, &self.view, true);
+			}
+			Some(MENU_COPY) => {
+				self.view.pick(None);
+				copy(ctx, &self.view, false);
+			}
+			Some(MENU_PASTE) => {
+				self.view.pick(None);
+				ctx.memory_mut(|m| m.request_focus(id));
+				ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+				ctx.request_repaint();
+			}
+			_ => self.view.pick(choice),
 		}
 	}
 
@@ -312,7 +364,8 @@ impl Browser {
 		}
 		self.shown = true;
 		let focused = response.has_focus() && ui.input(|i| i.focused);
-		if focused != self.focused {
+		// a brand new popup can take focus before cef has made its browser, so hold off until there's one to tell
+		if focused != self.focused && view.ready() {
 			refocus(view, &mut self.held, focused);
 			self.focused = focused;
 		}
@@ -326,7 +379,7 @@ impl Browser {
 		for event in events {
 			match event {
 				Event::Text(text) if !command => self.chars(&text, mods),
-				Event::Paste(_) => view.paste(),
+				Event::Paste(text) => paste(view, &text),
 				Event::Key { key, physical_key, pressed, modifiers, .. } => {
 					if modifiers.command && matches!(key, Key::C | Key::X | Key::V) {
 						continue;
@@ -362,8 +415,8 @@ impl Browser {
 						}
 					}
 				}
-				Event::Copy => view.copy(),
-				Event::Cut => view.cut(),
+				Event::Copy => copy(ui.ctx(), view, false),
+				Event::Cut => copy(ui.ctx(), view, true),
 				_ => {}
 			}
 		}

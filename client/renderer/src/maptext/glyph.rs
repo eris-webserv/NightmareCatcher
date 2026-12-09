@@ -44,19 +44,28 @@ impl Contours {
 	}
 }
 
-pub fn smooth(bytes: &[u8], px: f32) -> bool {
+pub fn parse_gasp(bytes: &[u8]) -> Vec<(u16, bool)> {
 	let Some(table) = ttf_parser::RawFace::parse(bytes, 0).ok().and_then(|f| f.table(ttf_parser::Tag::from_bytes(b"gasp"))) else {
-		return true;
+		return Vec::new();
 	};
 	let word = |at: usize| table.get(at..at + 2).map(|b| u16::from_be_bytes([b[0], b[1]]));
-	let (Some(version), Some(count)) = (word(0), word(2)) else { return true };
+	let (Some(version), Some(count)) = (word(0), word(2)) else { return Vec::new() };
 	if version > 1 {
-		return true;
+		return Vec::new();
 	}
+	let mut out = Vec::with_capacity(usize::from(count));
 	for i in 0..usize::from(count) {
-		let (Some(max), Some(flags)) = (word(4 + i * 4), word(6 + i * 4)) else { return true };
-		if px.ceil() <= f32::from(max) {
-			return flags & 0x0a != 0;
+		let (Some(max), Some(flags)) = (word(4 + i * 4), word(6 + i * 4)) else { break };
+		out.push((max, flags & 0x0a != 0));
+	}
+	out
+}
+
+pub fn is_smooth(gasp: &[(u16, bool)], px: f32) -> bool {
+	let px = px.ceil();
+	for &(max, smooth) in gasp {
+		if px <= f32::from(max) {
+			return smooth;
 		}
 	}
 	true
@@ -119,56 +128,64 @@ fn segments(c: &[(P, u8)], edges: &mut Vec<(P, P)>) {
 	let mut i = 0;
 	while i < n {
 		let at = |k: usize| c[(i + k) % n].0;
-		let (points, step): (Vec<P>, usize) = match c[(i + 1) % n].1 {
-			1 => (vec![at(0), at(1), at(2)], 2),
-			2 => (vec![at(0), at(1), at(2), at(3)], 3),
-			_ => (vec![at(0), at(1)], 1),
+		let (points, len, step) = match c[(i + 1) % n].1 {
+			1 => ([at(0), at(1), at(2), [0.0; 2]], 3, 2),
+			2 => ([at(0), at(1), at(2), at(3)], 4, 3),
+			_ => ([at(0), at(1), [0.0; 2], [0.0; 2]], 2, 1),
 		};
-		flatten(&points, 0, edges);
+		flatten(&points[..len], 0, edges);
 		i += step;
 	}
 }
 
 fn flatten(points: &[P], depth: u8, edges: &mut Vec<(P, P)>) {
-	let (a, b) = (points[0], points[points.len() - 1]);
+	let n = points.len();
+	let (a, b) = (points[0], points[n - 1]);
 	let d = [b[0] - a[0], b[1] - a[1]];
 	let length = d[0].hypot(d[1]);
-	let flat = points[1..points.len() - 1].iter().all(|p| {
+	let flat = points[1..n - 1].iter().all(|p| {
 		if length < 1e-4 { (p[0] - a[0]).hypot(p[1] - a[1]) <= 1.0 / 256.0 } else { ((p[0] - a[0]) * d[1] - (p[1] - a[1]) * d[0]).abs() <= length / 256.0 }
 	});
 	if flat || depth == 12 {
 		edges.push((a, b));
 		return;
 	}
-	let mut work = points.to_vec();
-	let (mut left, mut right) = (vec![a], vec![b]);
-	for remaining in (1..points.len()).rev() {
+	let mut work = [[0.0; 2]; 4];
+	work[..n].copy_from_slice(points);
+	let mut left = [[0.0; 2]; 4];
+	let mut right = [[0.0; 2]; 4];
+	left[0] = a;
+	right[n - 1] = b;
+	for step in 1..n {
+		let remaining = n - step;
 		for i in 0..remaining {
 			work[i] = [(work[i][0] + work[i + 1][0]) * 0.5, (work[i][1] + work[i + 1][1]) * 0.5];
 		}
-		left.push(work[0]);
-		right.push(work[remaining - 1]);
+		left[step] = work[0];
+		right[remaining - 1] = work[remaining - 1];
 	}
-	right.reverse();
-	flatten(&left, depth + 1, edges);
-	flatten(&right, depth + 1, edges);
+	flatten(&left[..n], depth + 1, edges);
+	flatten(&right[..n], depth + 1, edges);
 }
 
 fn fill(edges: &[(P, P)], left: i32, top: i32, width: usize, height: usize, smooth: bool) -> Vec<u8> {
 	let rows = if smooth { 16 } else { 1 };
 	let mut acc = vec![0f32; width * height];
+	let mut cross: Vec<(f32, i32)> = Vec::new();
 	for y in 0..height {
 		for sub in 0..rows {
 			let scan = top as f32 - y as f32 - (sub as f32 + 0.5) / rows as f32;
-			let mut cross: Vec<(f32, i32)> = edges
-				.iter()
-				.filter(|(a, b)| (a[1] <= scan) != (b[1] <= scan))
-				.map(|(a, b)| (a[0] + (scan - a[1]) * (b[0] - a[0]) / (b[1] - a[1]) - left as f32, if b[1] > a[1] { 1 } else { -1 }))
-				.collect();
-			cross.sort_by(|a, b| a.0.total_cmp(&b.0));
+			cross.clear();
+			cross.extend(
+				edges
+					.iter()
+					.filter(|(a, b)| (a[1] <= scan) != (b[1] <= scan))
+					.map(|(a, b)| (a[0] + (scan - a[1]) * (b[0] - a[0]) / (b[1] - a[1]) - left as f32, if b[1] > a[1] { 1 } else { -1 })),
+			);
+			cross.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
 			let mut winding = 0;
 			let mut start = 0.0;
-			for (x, dir) in cross {
+			for &(x, dir) in &cross {
 				let was = winding;
 				winding += dir;
 				if was == 0 && winding != 0 {

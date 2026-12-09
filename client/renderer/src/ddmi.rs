@@ -1,5 +1,5 @@
 // from seeker-mcp's core/render/ddmi.mjs (Sophie Wallace, WTFPL)
-use std::{io::Cursor, sync::LazyLock};
+use std::{io::Cursor, sync::{Arc, LazyLock}};
 
 use dmi::icon::{Icon, IconState};
 use image::RgbaImage;
@@ -37,13 +37,13 @@ fn delays(state: &IconState) -> Vec<f32> {
 
 enum Value {
 	Resource(u32),
-	Icon(Icon),
+	Icon(Arc<Icon>),
 	Color([u8; 4]),
 	Number,
 	Text(String),
 }
 
-pub fn run(ops: &[Op], icon_of: &mut impl FnMut(u32) -> Option<Icon>) -> Option<Icon> {
+pub fn run(ops: &[Op], icon_of: &mut impl FnMut(u32) -> Option<Arc<Icon>>) -> Option<Arc<Icon>> {
 	let mut stack: Vec<Value> = Vec::new();
 	for op in ops {
 		match op {
@@ -54,7 +54,7 @@ pub fn run(ops: &[Op], icon_of: &mut impl FnMut(u32) -> Option<Icon>) -> Option<
 			Op::Copy => {
 				let copy = match stack.last() {
 					Some(Value::Resource(id)) => Value::Resource(*id),
-					Some(Value::Icon(icon)) => Value::Icon(icon.clone()),
+					Some(Value::Icon(icon)) => Value::Icon(Arc::clone(icon)),
 					Some(Value::Color(color)) => Value::Color(*color),
 					Some(Value::Number) => Value::Number,
 					Some(Value::Text(text)) => Value::Text(text.clone()),
@@ -65,8 +65,11 @@ pub fn run(ops: &[Op], icon_of: &mut impl FnMut(u32) -> Option<Icon>) -> Option<
 			Op::Nothing => {}
 			Op::Extract { dir, frame, moving } => {
 				let state = text(stack.pop());
-				let icon = top(&mut stack, icon_of)?;
-				extract(icon, state.as_deref(), *dir, *frame, *moving);
+				let icon = top_shared(&mut stack, icon_of)?;
+				if state.is_some() || *dir >= 0 || *frame >= 0 || *moving >= 0 {
+					let extracted = extract_from(&icon, state.as_deref(), *dir, *frame, *moving);
+					*stack.last_mut()? = Value::Icon(Arc::new(extracted));
+				}
 			}
 			Op::Insert {
 				dir,
@@ -75,7 +78,7 @@ pub fn run(ops: &[Op], icon_of: &mut impl FnMut(u32) -> Option<Icon>) -> Option<
 				delay,
 			} => {
 				let state = text(stack.pop());
-				let source = owned(stack.pop(), icon_of)?;
+				let source = shared(stack.pop(), icon_of)?;
 				let icon = top(&mut stack, icon_of)?;
 				insert(
 					icon,
@@ -92,7 +95,7 @@ pub fn run(ops: &[Op], icon_of: &mut impl FnMut(u32) -> Option<Icon>) -> Option<
 				if let Some(Value::Color(color)) = with {
 					blend_color(top(&mut stack, icon_of)?, color, *mode);
 				} else {
-					let source = owned(with, icon_of)?;
+					let source = shared(with, icon_of)?;
 					blend_icon(top(&mut stack, icon_of)?, &source, *mode, *x, *y);
 				}
 			}
@@ -119,7 +122,7 @@ pub fn run(ops: &[Op], icon_of: &mut impl FnMut(u32) -> Option<Icon>) -> Option<
 	if stack.is_empty() {
 		return None;
 	}
-	owned(Some(stack.swap_remove(0)), icon_of)
+	shared(Some(stack.swap_remove(0)), icon_of)
 }
 
 fn text(value: Option<Value>) -> Option<String> {
@@ -136,7 +139,7 @@ fn color(value: Option<Value>) -> [u8; 4] {
 	}
 }
 
-fn owned(value: Option<Value>, icon_of: &mut impl FnMut(u32) -> Option<Icon>) -> Option<Icon> {
+fn shared(value: Option<Value>, icon_of: &mut impl FnMut(u32) -> Option<Arc<Icon>>) -> Option<Arc<Icon>> {
 	match value? {
 		Value::Resource(id) => icon_of(id),
 		Value::Icon(icon) => Some(icon),
@@ -144,16 +147,30 @@ fn owned(value: Option<Value>, icon_of: &mut impl FnMut(u32) -> Option<Icon>) ->
 	}
 }
 
+fn top_shared(
+	stack: &mut [Value],
+	icon_of: &mut impl FnMut(u32) -> Option<Arc<Icon>>,
+) -> Option<Arc<Icon>> {
+	let value = stack.last_mut()?;
+	if let Value::Resource(id) = value {
+		*value = Value::Icon(icon_of(*id)?);
+	}
+	match value {
+		Value::Icon(icon) => Some(Arc::clone(icon)),
+		_ => None,
+	}
+}
+
 fn top<'a>(
 	stack: &'a mut [Value],
-	icon_of: &mut impl FnMut(u32) -> Option<Icon>,
+	icon_of: &mut impl FnMut(u32) -> Option<Arc<Icon>>,
 ) -> Option<&'a mut Icon> {
 	let value = stack.last_mut()?;
 	if let Value::Resource(id) = value {
 		*value = Value::Icon(icon_of(*id)?);
 	}
 	match value {
-		Value::Icon(icon) => Some(icon),
+		Value::Icon(icon) => Some(Arc::make_mut(icon)),
 		_ => None,
 	}
 }
@@ -190,10 +207,7 @@ fn each_image(icon: &mut Icon) -> impl Iterator<Item = &mut RgbaImage> {
 		.flat_map(|state| state.images.iter_mut())
 }
 
-fn extract(icon: &mut Icon, state: Option<&str>, dir: i8, frame: i8, moving: i8) {
-	if state.is_none() && dir < 0 && frame < 0 && moving < 0 {
-		return;
-	}
+fn extract_from(icon: &Icon, state: Option<&str>, dir: i8, frame: i8, moving: i8) -> Icon {
 	let (dir, frame) = (i32::from(dir), i32::from(frame));
 	let mut out = Vec::new();
 	for source in &icon.states {
@@ -206,31 +220,44 @@ fn extract(icon: &mut Icon, state: Option<&str>, dir: i8, frame: i8, moving: i8)
 		if dir >= i32::from(source.dirs) || frame >= source.frames as i32 {
 			continue;
 		}
-		let mut kept = source.clone();
-		if dir >= 0 {
-			let dirs = usize::from(kept.dirs);
-			kept.images = (kept.images.into_iter().enumerate())
-				.filter(|(at, _)| at % dirs == dir as usize)
-				.map(|(_, image)| image)
-				.collect();
-			kept.dirs = 1;
-		}
-		if frame >= 0 {
-			let (frame, dirs) = (frame as usize, usize::from(kept.dirs));
-			kept.images = kept.images[frame * dirs..(frame + 1) * dirs].to_vec();
-			kept.delay = Some(vec![delays(&kept).get(frame).copied().unwrap_or(1.0)]);
-			kept.frames = 1;
-		}
-		if state.is_some() {
-			kept.name = String::new();
-			kept.movement = false;
-		}
+		let src_dirs = usize::from(source.dirs);
+		let images: Vec<RgbaImage> = match (dir >= 0, frame >= 0) {
+			(true, true) => {
+				let idx = frame as usize * src_dirs + dir as usize;
+				source.images.get(idx).cloned().into_iter().collect()
+			}
+			(true, false) => source.images.iter().enumerate()
+				.filter(|(at, _)| at % src_dirs == dir as usize)
+				.map(|(_, image)| image.clone())
+				.collect(),
+			(false, true) => {
+				let f = frame as usize;
+				source.images[f * src_dirs..(f + 1) * src_dirs].to_vec()
+			}
+			(false, false) => source.images.clone(),
+		};
+		let kept = IconState {
+			name: if state.is_some() { String::new() } else { source.name.clone() },
+			dirs: if dir >= 0 { 1 } else { source.dirs },
+			frames: if frame >= 0 { 1 } else { source.frames },
+			images,
+			delay: if frame >= 0 {
+				Some(vec![delays(source).get(frame as usize).copied().unwrap_or(1.0)])
+			} else {
+				source.delay.clone()
+			},
+			loop_flag: source.loop_flag,
+			rewind: source.rewind,
+			movement: if state.is_some() { false } else { source.movement },
+			hotspot: source.hotspot,
+			unknown_settings: source.unknown_settings.clone(),
+		};
 		out.push(kept);
 		if state.is_some() {
 			break;
 		}
 	}
-	icon.states = out;
+	Icon { version: icon.version.clone(), width: icon.width, height: icon.height, states: out }
 }
 
 fn insert(
@@ -950,7 +977,8 @@ mod tests {
 			},
 			Op::Flip(2),
 		];
-		let out = run(&ops, &mut |id| (id == 9).then(|| source.clone())).unwrap();
+		let source = Arc::new(source);
+		let out = run(&ops, &mut |id| (id == 9).then(|| Arc::clone(&source))).unwrap();
 		assert_eq!(out.states.len(), 1);
 		assert_eq!(out.states[0].name, "");
 		assert_eq!(out.states[0].frames, 1);

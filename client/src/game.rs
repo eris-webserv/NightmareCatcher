@@ -17,7 +17,11 @@ use nc_connection::{
 	sound::Sound,
 	state::State,
 };
-use nc_renderer::{ddmi, ddmi_ops, icons, types::FastMap};
+use nc_renderer::{
+	ddmi, ddmi_ops, icons, picture,
+	sheets::IconSlot,
+	types::{AtomKind, FastMap, FastSet},
+};
 use nc_webview::{Asset, Host};
 use parking_lot::Mutex;
 
@@ -52,9 +56,10 @@ pub struct Stack {
 	pub members: Vec<Vec<nc_connection::menu::Entry>>,
 }
 
-fn resource_ref(path: &str) -> Option<u32> {
+// \ref text is [0xTTIIIIII]: the value type in the top byte, the id under it
+fn parse_ref(path: &str) -> Option<(u8, u32)> {
 	let raw = u32::from_str_radix(path.strip_prefix("[0x")?.strip_suffix(']')?, 16).ok()?;
-	(raw >> 24 == 0x0C).then_some(raw & 0x00FF_FFFF)
+	Some(((raw >> 24) as u8, raw & 0x00FF_FFFF))
 }
 
 fn leading_int(value: &str) -> i32 {
@@ -79,6 +84,9 @@ pub struct Pages {
 	pub assets: Mutex<FastMap<String, Arc<[u8]>>>,
 	pub awaited: Mutex<BTreeSet<String>>,
 	asked: Mutex<BTreeSet<String>>,
+	// atom pictures for <img src='\ref[atom]'>: the world thread answers into pictures, None when it can't draw one
+	pictures: Mutex<FastMap<nc_renderer::types::Ref, Option<Arc<[u8]>>>>,
+	drawing: Mutex<FastSet<nc_renderer::types::Ref>>,
 	pub docs: Mutex<BTreeMap<String, Doc>>,
 	pub calls: Mutex<Vec<(String, String, String)>>,
 	pub text: Mutex<BTreeMap<String, Vec<String>>>,
@@ -247,6 +255,18 @@ impl Pages {
 		let Some(png) = icon_frame(&bytes, state.unwrap_or_default(), moving, dir, frame) else { return Asset::Missing };
 		self.assets.lock().insert(request.to_owned(), png.clone());
 		Asset::Ready(png)
+	}
+
+	// an atom's look changes, so a picture is handed out once and every <img> load draws it fresh
+	fn atom_picture(&self, target: nc_renderer::types::Ref) -> Asset {
+		if let Some(picture) = self.pictures.lock().remove(&target) {
+			self.drawing.lock().remove(&target);
+			return picture.map_or(Asset::Missing, Asset::Ready);
+		}
+		if self.drawing.lock().insert(target) {
+			let _ = self.world.send(Input::Picture(target));
+		}
+		Asset::Pending
 	}
 
 	pub fn open_menu(&self, at: egui::Pos2, under: Vec<(nc_connection::mouse::Ref, u32)>) {
@@ -599,8 +619,12 @@ impl Host for Pages {
 
 	fn winset(&self, _view: &str, query: &str) {
 		let id = skin::assignments(query, true).into_iter().find(|a| a.key == "id").map(|a| a.value).unwrap_or_default();
-		let rest: Vec<&str> = query.split('&').filter(|p| !p.starts_with("id=")).collect();
-		Pages::winset_text(self, &id, &rest.join("&"), true);
+		// pages glue settings with ; as often as & (tg's tooltip.html: "id=mainwindow.tooltip;size=..;is-visible=true")
+		skin::run_winset(query, true, &|key| self.current(&id, key), &mut |key, value| {
+			if key != "id" {
+				Pages::winset(self, &id, vec![(key, value)]);
+			}
+		});
 	}
 
 	fn winget(&self, _view: &str, query: &str) -> String {
@@ -641,8 +665,10 @@ impl Host for Pages {
 
 	fn asset(&self, request: &str) -> Asset {
 		let (path, query) = request.split_once('?').unwrap_or((request, ""));
-		if let Some(id) = resource_ref(path) {
-			return self.icon_ref(request, id, query);
+		match parse_ref(path) {
+			Some((0x0C, id)) => return self.icon_ref(request, id, query),
+			Some((tag @ (0x02 | 0x03), id)) => return self.atom_picture(nc_renderer::types::Ref { tag, id }),
+			_ => {}
 		}
 		if let Some(bytes) = self.assets.lock().get(path) {
 			return Asset::Ready(bytes.clone());
@@ -686,6 +712,7 @@ pub enum Input {
 	Menu(egui::Pos2, Vec<(nc_connection::mouse::Ref, u32)>),
 	Answer(crate::prompt::Reply),
 	Icon(u32),
+	Picture(nc_renderer::types::Ref),
 	Package(String, Result<Vec<Entry>, String>),
 	Flush,
 	Quit,
@@ -707,6 +734,7 @@ pub fn start(pages: Arc<Pages>, rx: mpsc::Receiver<Input>, resources: Resources,
 				icons: icons::IconCache::default(),
 				unbuilt: Vec::new(),
 				unlisted: Vec::new(),
+				pictures_waiting: Vec::new(),
 				images: BTreeSet::new(),
 				images_at: usize::MAX,
 				skin_file: Vec::new(),
@@ -740,6 +768,8 @@ pub fn pages(sender: Sender, world: mpsc::Sender<Input>, address: String, ctx: e
 		assets: Mutex::default(),
 		awaited: Mutex::default(),
 		asked: Mutex::default(),
+		pictures: Mutex::default(),
+		drawing: Mutex::default(),
 		docs: Mutex::default(),
 		calls: Mutex::default(),
 		text: Mutex::default(),
@@ -790,6 +820,8 @@ struct World {
 	icons: icons::IconCache,
 	unbuilt: Vec<(String, Arc<[u8]>)>,
 	unlisted: Vec<(String, u32)>,
+	// atom pictures held back until their icon files download
+	pictures_waiting: Vec<nc_renderer::types::Ref>,
 	images: BTreeSet<String>,
 	images_at: usize,
 	skin_file: Vec<skin::Control>,
@@ -880,6 +912,7 @@ impl World {
 			},
 			Input::Answer(reply) => self.answered(reply),
 			Input::Icon(id) => self.named(format!("rsc:{id}"), id),
+			Input::Picture(target) => self.picture(target),
 			Input::Package(url, result) => {
 				self.fetching.remove(&url);
 				self.resources.fetching = !self.fetching.is_empty();
@@ -963,6 +996,56 @@ impl World {
 		for (name, bytes) in std::mem::take(&mut self.unbuilt) {
 			self.publish(name, bytes);
 		}
+		for target in std::mem::take(&mut self.pictures_waiting) {
+			self.picture(target);
+		}
+	}
+
+	fn picture(&mut self, target: nc_renderer::types::Ref) {
+		match self.draw(target) {
+			Ok(png) => {
+				self.pages.pictures.lock().insert(target, png);
+			}
+			Err(missing) => {
+				missing.into_iter().for_each(|id| self.resources.want(id));
+				self.pictures_waiting.push(target);
+			}
+		}
+	}
+
+	// Err is the icon files still to download, counting the ones a runtime-built icon is made from
+	fn draw(&self, target: nc_renderer::types::Ref) -> Result<Option<Arc<[u8]>>, Vec<u32>> {
+		let atoms = if target.tag == AtomKind::Obj as u8 { &self.state.objs } else { &self.state.mobs };
+		let Some(atom) = atoms.get(&target.id) else { return Ok(None) };
+		let Some(root) = self.state.appearances.get(&atom.app) else { return Ok(None) };
+		let dir = [atom.dir, root.dir].into_iter().find(|&d| d != 0).unwrap_or(2);
+		let parts = picture::parts(root, dir, &self.state.appearances);
+		let files = &self.resources.files;
+		let used: FastSet<u32> = parts.iter().map(|p| p.icon).collect();
+		let (mut check, mut seen, mut missing) = (used.iter().copied().collect::<Vec<_>>(), FastSet::default(), Vec::new());
+		while let Some(id) = check.pop() {
+			if !seen.insert(id) {
+				continue;
+			}
+			match files.get(&id) {
+				Some(bytes) => check.extend(icons::needs(bytes)),
+				None => missing.push(id),
+			}
+		}
+		if !missing.is_empty() {
+			return Err(missing);
+		}
+		let bytes_of = |id| files.get(&id).cloned();
+		let sheets: FastMap<u32, _> = used
+			.into_iter()
+			.filter_map(|id| match icons::slot(icons::decode(id, &bytes_of, &self.icons)) {
+				IconSlot::Ready(sheet) => Some((id, sheet)),
+				_ => None,
+			})
+			.collect();
+		let Some(image) = picture::paint(&parts, &|p| picture::cell(sheets.get(&p.icon)?, p)) else { return Ok(None) };
+		let mut png = std::io::Cursor::new(Vec::new());
+		Ok(image.write_to(&mut png, image::ImageFormat::Png).ok().map(|_| png.into_inner().into()))
 	}
 
 	fn fetch(&mut self, url: String) {
@@ -1238,7 +1321,7 @@ impl World {
 			let files = &self.resources.files;
 			let bytes_of = |id| files.get(&id).cloned();
 			let built = ddmi_ops::parse(&bytes).ok().and_then(|ops| {
-				ddmi::run(&ops, &mut |used| icons::decode(used, &bytes_of, &self.icons).ok().map(|i| (*i).clone()))
+				ddmi::run(&ops, &mut |used| icons::decode(used, &bytes_of, &self.icons).ok())
 			});
 			built.and_then(|icon| {
 				let mut png = Vec::new();
@@ -1256,6 +1339,15 @@ impl World {
 				self.pages.awaited.lock().insert(name.clone());
 				self.unbuilt.push((name, bytes));
 			}
+		}
+	}
+
+	fn has_atoms(value: &nc_connection::state::StatValue) -> bool {
+		use nc_connection::state::StatValue;
+		match value {
+			StatValue::Atom(_, _) => true,
+			StatValue::List(items) => items.iter().any(Self::has_atoms),
+			_ => false,
 		}
 	}
 
@@ -1410,9 +1502,11 @@ impl World {
 			}
 		}
 		self.skin_images();
-		let tabs = self.verb_tabs();
 		let mut info = false;
-		{
+		let stats_dirty = self.state.take_stats_dirty()
+			|| ((!delta.appearances.is_empty() || !delta.things.is_empty())
+				&& self.state.stats.lines.values().any(|(_, v)| Self::has_atoms(v)));
+		if stats_dirty {
 			let mut named = self.state.stats.clone();
 			for (_, value) in named.lines.values_mut() {
 				self.name_atoms(value);
@@ -1422,6 +1516,9 @@ impl World {
 				*stats = named;
 				info = true;
 			}
+		}
+		if self.state.take_verbs_dirty() {
+			let tabs = self.verb_tabs();
 			let mut verb_tabs = self.pages.verb_tabs.lock();
 			if *verb_tabs != tabs {
 				*verb_tabs = tabs;
@@ -1430,8 +1527,8 @@ impl World {
 		}
 		if info {
 			self.pages.changed();
+			self.pages.shown("INFO", self.pages.has_info());
 		}
-		self.pages.shown("INFO", self.pages.has_info());
 		self.pages.shown("MAP", self.state.player.is_some());
 		*self.pages.interest.lock() = self.state.interest;
 		*self.pages.ticks.lock() = self.state.tick_ms;

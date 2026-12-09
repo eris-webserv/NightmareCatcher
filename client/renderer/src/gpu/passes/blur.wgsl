@@ -33,15 +33,21 @@ fn post(c: vec4<f32>) -> vec4<f32> {
 }
 
 fn lin(p: vec2<f32>) -> vec4<f32> {
-	let f = p - 0.5;
-	let i0 = floor(f);
-	let a = f - i0;
-	let q = vec2<i32>(i0);
-	return mix(
-		mix(pre(q), pre(q + vec2<i32>(1, 0)), a.x),
-		mix(pre(q + vec2<i32>(0, 1)), pre(q + vec2<i32>(1, 1)), a.x),
-		a.y,
-	);
+	if P.info.z == 2 {
+		let f = p - 0.5;
+		let i0 = floor(f);
+		let a = f - i0;
+		let q = vec2<i32>(i0);
+		return mix(
+			mix(pre(q), pre(q + vec2<i32>(1, 0)), a.x),
+			mix(pre(q + vec2<i32>(0, 1)), pre(q + vec2<i32>(1, 1)), a.x),
+			a.y,
+		);
+	}
+	let dims = vec2<f32>(frame.w, frame.h);
+	let lo = max(vec2<f32>(f32(P.ints.x), frame.h - f32(P.ints.w)), vec2<f32>(0.0));
+	let hi = min(vec2<f32>(f32(P.ints.z), frame.h - f32(P.ints.y)), dims);
+	return sample_rect_2d(src_tex, vec2<f32>(p.x, frame.h - p.y), lo, hi, dims);
 }
 
 fn at(t: vec2<i32>) -> vec4<f32> {

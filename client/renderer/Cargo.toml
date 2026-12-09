@@ -19,3 +19,6 @@ rustc-hash = "2"
 skrifa = "0.44"
 ttf-parser = "0.25"
 wgpu = { version = "30", default-features = false, features = ["std", "wgsl"] }
+
+[dev-dependencies]
+wgpu = { version = "30", default-features = false, features = ["dx12", "vulkan", "metal", "gles"] }

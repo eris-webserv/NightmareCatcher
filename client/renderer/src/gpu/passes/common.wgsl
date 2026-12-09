@@ -17,6 +17,7 @@ struct Pass {
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(0) @binding(1) var<storage, read> passes: array<Pass>;
 @group(0) @binding(2) var<storage, read> taps: array<f32>;
+@group(0) @binding(3) var linear_sampler: sampler;
 @group(1) @binding(0) var src_tex: texture_2d<f32>;
 @group(1) @binding(1) var aux_tex: texture_2d<f32>;
 @group(1) @binding(2) var atlas: texture_2d_array<f32>;
@@ -74,16 +75,27 @@ fn load_aux(t: vec2<i32>) -> vec4<f32> {
 }
 
 fn sample_src(p: vec2<f32>) -> vec4<f32> {
-	let f = p - 0.5;
-	let i0 = floor(f);
-	let a = f - i0;
-	let hi = vec2<i32>(i32(frame.w) - 1, i32(frame.h) - 1);
-	let c = clamp(vec2<i32>(i0), vec2<i32>(0), hi);
-	let d = clamp(vec2<i32>(i0) + vec2<i32>(1), vec2<i32>(0), hi);
-	return mix(
-		mix(load_src(c), load_src(vec2<i32>(d.x, c.y)), a.x),
-		mix(load_src(vec2<i32>(c.x, d.y)), load_src(d), a.x),
-		a.y,
+	let dims = vec2<f32>(frame.w, frame.h);
+	return textureSampleLevel(src_tex, linear_sampler, vec2<f32>(p.x, frame.h - p.y) / dims, 0.0);
+}
+
+fn sample_rect_2d(tex: texture_2d<f32>, p: vec2<f32>, lo: vec2<f32>, hi: vec2<f32>, dims: vec2<f32>) -> vec4<f32> {
+	if lo.x >= hi.x || lo.y >= hi.y {
+		return vec4<f32>(0.0);
+	}
+	let w = clamp(min(p - lo + 0.5, hi - p + 0.5), vec2<f32>(0.0), vec2<f32>(1.0));
+	let cov = w.x * w.y;
+	if cov <= 0.0 {
+		return vec4<f32>(0.0);
+	}
+	let clamped = clamp(p, lo + 0.5, hi - 0.5);
+	return textureSampleLevel(tex, linear_sampler, clamped / dims, 0.0) * cov;
+}
+
+fn bx_origin() -> vec2<f32> {
+	return vec2<f32>(
+		floor(P.bx.x - frame.x0 + 0.5),
+		frame.h - 1.0 - floor(P.bx.w - frame.y0 - 0.5),
 	);
 }
 
@@ -102,30 +114,22 @@ fn src_texel(c: vec2<i32>) -> vec4<f32> {
 }
 
 fn lin_b(uv: vec2<f32>) -> vec4<f32> {
-	let f = uv - 0.5;
-	let i0 = floor(f);
-	let a = f - i0;
-	let c = vec2<i32>(i0);
-	return mix(
-		mix(src_texel(c), src_texel(c + vec2<i32>(1, 0)), a.x),
-		mix(src_texel(c + vec2<i32>(0, 1)), src_texel(c + vec2<i32>(1, 1)), a.x),
-		a.y,
-	);
+	let dims = vec2<f32>(frame.w, frame.h);
+	let origin = bx_origin();
+	let size = P.bx.zw - P.bx.xy;
+	let lo = max(origin, vec2<f32>(0.0));
+	let hi = min(origin + ceil(size), dims);
+	return sample_rect_2d(src_tex, origin + uv, lo, hi, dims);
 }
 
 fn lin_c(uv: vec2<f32>) -> vec4<f32> {
+	let dims = vec2<f32>(frame.w, frame.h);
+	let origin = bx_origin();
 	let size = P.bx.zw - P.bx.xy;
-	let f = clamp(uv, vec2<f32>(0.5), max(size - 0.5, vec2<f32>(0.5))) - 0.5;
-	let i0 = floor(f);
-	let a = f - i0;
-	let c = vec2<i32>(i0);
-	let m = max(vec2<i32>(size) - vec2<i32>(1), vec2<i32>(0));
-	let c1 = min(c + vec2<i32>(1), m);
-	return mix(
-		mix(src_texel(c), src_texel(vec2<i32>(c1.x, c.y)), a.x),
-		mix(src_texel(vec2<i32>(c.x, c1.y)), src_texel(c1), a.x),
-		a.y,
-	);
+	let lo = max(origin, vec2<f32>(0.0));
+	let hi = min(origin + ceil(size), dims);
+	let uv_c = clamp(uv, vec2<f32>(0.5), max(floor(size) - 0.5, vec2<f32>(0.5)));
+	return sample_rect_2d(src_tex, origin + uv_c, lo, hi, dims);
 }
 
 fn img_texel(c: vec2<i32>) -> vec4<f32> {
@@ -140,13 +144,29 @@ fn img_texel(c: vec2<i32>) -> vec4<f32> {
 }
 
 fn img_lin(uv: vec2<f32>) -> vec4<f32> {
-	let f = uv - 0.5;
-	let i0 = floor(f);
-	let a = f - i0;
-	let c = vec2<i32>(i0);
-	return mix(
-		mix(img_texel(c), img_texel(c + vec2<i32>(1, 0)), a.x),
-		mix(img_texel(c + vec2<i32>(0, 1)), img_texel(c + vec2<i32>(1, 1)), a.x),
-		a.y,
-	);
+	if P.info.x == 2 {
+		let dims = vec2<f32>(textureDimensions(atlas));
+		let origin = vec2<f32>(f32(i32(P.img.x)), f32(i32(P.img.y)));
+		let lo = max(origin, vec2<f32>(0.0));
+		let hi = min(origin + ceil(P.img.zw), dims);
+		if lo.x >= hi.x || lo.y >= hi.y {
+			return vec4<f32>(0.0);
+		}
+		let p = origin + uv;
+		let w = clamp(min(p - lo + 0.5, hi - p + 0.5), vec2<f32>(0.0), vec2<f32>(1.0));
+		let cov = w.x * w.y;
+		if cov <= 0.0 {
+			return vec4<f32>(0.0);
+		}
+		let clamped = clamp(p, lo + 0.5, hi - 0.5);
+		return textureSampleLevel(atlas, linear_sampler, clamped / dims, P.info.y, 0.0) * cov;
+	}
+	if P.info.x == 0 {
+		return vec4<f32>(0.0);
+	}
+	let dims = vec2<f32>(frame.w, frame.h);
+	let origin = vec2<f32>(f32(i32(P.img.x)), f32(i32(frame.h) - i32(P.img.y + P.img.w)));
+	let lo = max(origin, vec2<f32>(0.0));
+	let hi = min(origin + ceil(P.img.zw), dims);
+	return sample_rect_2d(aux_tex, origin + uv, lo, hi, dims);
 }

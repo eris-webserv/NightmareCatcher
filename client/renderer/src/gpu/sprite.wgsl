@@ -34,6 +34,7 @@ struct Step {
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var<storage, read> sprites: array<Sprite>;
 @group(0) @binding(2) var<storage, read> steps: array<Step>;
+@group(0) @binding(3) var linear_sampler: sampler;
 @group(1) @binding(0) var atlas: texture_2d_array<f32>;
 @group(1) @binding(2) var particle_sampler: sampler;
 
@@ -55,30 +56,21 @@ fn vs(@builtin(vertex_index) vertex: u32, @builtin(instance_index) index: u32) -
 	return out;
 }
 
-fn fetch(s: Sprite, p: vec2<i32>) -> vec4<f32> {
-	let layer = select(i32(s.layer), 0, (s.flags & SURFACE) != 0u);
-	return textureLoad(atlas, p, layer, 0);
-}
-
 fn sample_at(s: Sprite, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {
 	if (s.flags & ANISOTROPIC) != 0u {
 		let size = vec2<f32>(textureDimensions(atlas));
 		return textureSampleGrad(atlas, particle_sampler, uv / size, i32(s.layer), dx / size, dy / size);
 	}
-	let lo = vec2<i32>(s.rect.xy);
-	let hi = vec2<i32>(s.rect.xy + s.rect.zw) - vec2<i32>(1, 1);
+	let layer = select(i32(s.layer), 0, (s.flags & SURFACE) != 0u);
 	if (s.flags & LINEAR) == 0u {
-		return fetch(s, clamp(vec2<i32>(floor(uv)), lo, hi));
+		let lo = vec2<i32>(s.rect.xy);
+		let hi = vec2<i32>(s.rect.xy + s.rect.zw) - vec2<i32>(1, 1);
+		return textureLoad(atlas, clamp(vec2<i32>(floor(uv)), lo, hi), layer, 0);
 	}
-	let t = uv - 0.5;
-	let f0 = floor(t);
-	let f = t - f0;
-	let i = vec2<i32>(f0);
-	let a = fetch(s, clamp(i, lo, hi));
-	let b = fetch(s, clamp(i + vec2<i32>(1, 0), lo, hi));
-	let c = fetch(s, clamp(i + vec2<i32>(0, 1), lo, hi));
-	let d = fetch(s, clamp(i + vec2<i32>(1, 1), lo, hi));
-	return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+	let size = vec2<f32>(textureDimensions(atlas));
+	let min_uv = s.rect.xy + 0.5;
+	let max_uv = max(s.rect.xy + s.rect.zw - 0.5, min_uv);
+	return textureSampleLevel(atlas, linear_sampler, clamp(uv, min_uv, max_uv) / size, layer, 0.0);
 }
 
 @fragment

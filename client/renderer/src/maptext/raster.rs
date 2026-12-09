@@ -6,11 +6,15 @@ use super::{
 	style::{Outline, Shadow, Style},
 };
 
+type GlyphKey = (char, u32, bool, bool, bool);
+
 pub struct Face {
 	names: Vec<String>,
 	bold: bool,
 	italic: bool,
 	bytes: std::sync::Arc<[u8]>,
+	gasp: Vec<(u16, bool)>,
+	glyphs: parking_lot::Mutex<crate::types::FastMap<GlyphKey, Option<std::sync::Arc<super::glyph::Glyph>>>>,
 	font: fontdue::Font,
 	ascent: f32,
 	descent: f32,
@@ -31,7 +35,23 @@ impl Face {
 		let (ascent, descent) = face.tables().os2.map_or((face.ascender(), -face.descender()), |o| (o.windows_ascender(), -o.windows_descender()));
 		let (bold, italic) = (face.is_bold(), face.is_italic());
 		let font = fontdue::Font::from_bytes(bytes, fontdue::FontSettings::default()).ok()?;
-		Some(Self { names, bold, italic, bytes: bytes.into(), font, ascent: f32::from(ascent) / upem, descent: f32::from(descent) / upem })
+		let gasp = super::glyph::parse_gasp(bytes);
+		Some(Self { names, bold, italic, bytes: bytes.into(), gasp, glyphs: parking_lot::Mutex::default(), font, ascent: f32::from(ascent) / upem, descent: f32::from(descent) / upem })
+	}
+
+	fn raster(&self, c: char, px: f32, bold: bool, italic: bool) -> Option<std::sync::Arc<super::glyph::Glyph>> {
+		let smooth = super::glyph::is_smooth(&self.gasp, px);
+		let key = (c, px.to_bits(), bold, italic, smooth);
+		if let Some(cached) = self.glyphs.lock().get(&key) {
+			return cached.clone();
+		}
+		let glyph = super::glyph::raster(&self.bytes, c, px, bold, italic, smooth).map(std::sync::Arc::new);
+		let mut cache = self.glyphs.lock();
+		if cache.len() >= 4096 {
+			cache.clear();
+		}
+		cache.insert(key, glyph.clone());
+		glyph
 	}
 }
 
@@ -82,8 +102,22 @@ impl Fonts {
 		for family in families {
 			let want = family.to_ascii_lowercase();
 			let want = generic(&want);
-			let matching: Vec<&Face> = self.faces.iter().filter(|f| f.names.iter().any(|n| n == want)).collect();
-			if let Some(face) = matching.iter().find(|f| f.bold == bold && f.italic == italic).or_else(|| matching.iter().find(|f| !f.bold && !f.italic)).or(matching.first()) {
+			let (mut regular, mut first) = (None, None);
+			for f in &self.faces {
+				if !f.names.iter().any(|n| n == want) {
+					continue;
+				}
+				if f.bold == bold && f.italic == italic {
+					return (f, false, false);
+				}
+				if regular.is_none() && !f.bold && !f.italic {
+					regular = Some(f);
+				}
+				if first.is_none() {
+					first = Some(f);
+				}
+			}
+			if let Some(face) = regular.or(first) {
 				return (face, bold && !face.bold, italic && !face.italic);
 			}
 		}
@@ -431,7 +465,7 @@ fn draw_word(fonts: &Fonts, style: &Style, word: &str, x: i32, baseline: i32, (c
 	let mut pen = x;
 	for c in word.chars().filter(|c| !ignorable(*c)) {
 		let face = glyph_face(fonts, face, c);
-		if let Some(g) = super::glyph::raster(&face.bytes, c, px, bold, italic, super::glyph::smooth(&face.bytes, px)) {
+		if let Some(g) = face.raster(c, px, bold, italic) {
 			for row in 0..g.height {
 				for col in 0..g.width {
 					let cov = f32::from(g.coverage[row * g.width + col]) / 255.0 * a;

@@ -10,6 +10,7 @@ pub mod icons;
 pub mod map_types;
 pub mod maptext;
 pub mod particles;
+pub mod picture;
 pub mod sheets;
 pub mod sight;
 pub mod types;

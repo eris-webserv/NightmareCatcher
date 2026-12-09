@@ -106,7 +106,7 @@ impl Walk<'_, '_> {
 	fn pick_masks(&mut self, e: &Entry, transforms: &Transform, depth: u8) -> Vec<Arc<PickMask>> {
 		let list = self.list;
 		let mut masks = Vec::new();
-		if depth >= 8 { return masks; }
+		if depth >= 8 || !e.filters.iter().any(|f| f.kind == 7) { return masks; }
 		let (at, [w, h]) = self.pick_frame(e);
 		let (origin, a, b) = geometry(at, [w, h], transforms);
 		for f in e.filters.iter().filter(|f| f.kind == 7) {

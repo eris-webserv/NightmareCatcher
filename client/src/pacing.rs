@@ -23,11 +23,6 @@ impl Clock {
 		let (now, period) = (Instant::now(), Duration::from_secs(1) / cap);
 		self.due = Some(if now > due + period / 2 { now + period } else { due + period });
 	}
-
-	pub fn delay(&mut self, by: Duration) {
-		let at = Instant::now() + by;
-		self.due = Some(self.due.map_or(at, |due| due.max(at)));
-	}
 }
 
 #[derive(Default)]

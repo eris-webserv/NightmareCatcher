@@ -1260,8 +1260,7 @@ impl<'a> Walk<'a, '_> {
 		let top = at[1] + ih / 2.0 + h.max(ih) / 2.0;
 		let clip = [left, top - h, left + w, top];
 		let s = self.surface([0.0; 4]);
-		let mut entry = e.clone();
-		entry.particles = None;
+		let moving = !e.src.screen && (self.env.offset)(e).is_some();
 		for p in live {
 			if p.alpha <= 0.0 { continue; }
 			let mut color = p.color.map(|v| f32::from(v) / 255.0);
@@ -1275,17 +1274,23 @@ impl<'a> Walk<'a, '_> {
 				}
 				continue;
 			};
-			entry.icon = Some(icon);
-			entry.state = p.state.clone();
-			entry.dir = 2;
-			entry.prev_dir = None;
-			let CellResult::Ready(c) = self.cell(&entry, None) else { continue };
+			let Some(IconSlot::Ready(sheet)) = self.env.icons.get(&icon) else {
+				if !self.env.icons.contains_key(&icon) {
+					self.waiting += 1;
+				}
+				continue;
+			};
+			let Some(state) = sheet.state_of(&p.state) else { continue };
+			let st = &sheet.states[state];
+			let index = cell_of(st, 2, None, entry_frame(st, e.timing, self.env.now, moving));
+			if sheet.cells(state).get(index).is_none() { continue; }
+			let (cw, ch) = (sheet.width as f32, sheet.height as f32);
 			let (sn, cs) = p.rotation.to_radians().sin_cos();
 			let (px, py) = (p.position[0].round_ties_even(), p.position[1].round_ties_even());
 			let mut corners = [[0.0; 3]; 4];
 			for (i, corner) in corners.iter_mut().enumerate() {
-				let dx = ((i & 1) as f32 - 0.5) * c.w;
-				let dy = ((i >> 1) as f32 - 0.5) * c.h;
+				let dx = ((i & 1) as f32 - 0.5) * cw;
+				let dy = ((i >> 1) as f32 - 0.5) * ch;
 				let [x, y, weight] = crate::particles::project(&set.transform, [px + p.scale[0] * (cs * dx + sn * dy) - 0.5, py + p.scale[1] * (-sn * dx + cs * dy) + 0.5, p.position[2]]);
 				let reciprocal = (1.0 - f32::EPSILON / 2.0) / weight;
 				*corner = [
@@ -1301,14 +1306,14 @@ impl<'a> Walk<'a, '_> {
 				corners.iter().map(|p| p[0]).fold(f32::NEG_INFINITY, f32::max),
 				corners.iter().map(|p| p[1]).fold(f32::NEG_INFINITY, f32::max),
 			];
-			let source = *self.particle_sources.entry((icon, c.state, c.index)).or_insert_with(|| {
-				let index = self.particle_textures.len();
-				self.particle_textures.push(ParticleTexture { sheet: c.sheet.clone(), state: c.state, cell: c.index });
-				index
+			let source = *self.particle_sources.entry((icon, state, index)).or_insert_with(|| {
+				let i = self.particle_textures.len();
+				self.particle_textures.push(ParticleTexture { sheet: sheet.clone(), state, cell: index });
+				i
 			});
 			self.emit(s, Source::Particle(source), Blend::Default, Quad {
 				x: bounds[0], y: bounds[1], w: bounds[2] - bounds[0], h: bounds[3] - bounds[1],
-				tf: None, centre: None, rect: [0.0, 0.0, c.w, c.h], layer: 0,
+				tf: None, centre: None, rect: [0.0, 0.0, cw, ch], layer: 0,
 				step: step_straight(Some(color), None, 0), flags: crate::gpu::flags::ANISOTROPIC,
 			});
 			let sprite = self.sprites.last_mut().expect("just emitted");

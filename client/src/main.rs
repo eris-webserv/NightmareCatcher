@@ -113,7 +113,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 	eframe::run_native(
 		"NightmareCatcher",
 		options,
-		Box::new(move |cc| Ok(Box::new(app::App::new(cc, settings, address, credentials, cef)))),
+		Box::new(move |cc| Ok(Box::new(app::App::new(cc, settings, address, credentials)))),
 	)?;
+	// eframe drops the app before the window, so CEF shutdown (seconds, with webviews open) has to wait until out here
+	drop(cef);
 	Ok(())
 }

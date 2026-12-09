@@ -198,21 +198,35 @@ pub fn start(world: mpsc::Sender<Input>, ctx: egui::Context, srgb: bool, device:
 			let mut clock = crate::pacing::Clock::default();
 			let mut wanted = FastSet::default();
 			let mut later: Vec<(std::time::Instant, Arc<str>)> = Vec::new();
+			let mut starved_until: Option<std::time::Instant> = None;
 			loop {
-				// idle until a pane wants a frame, then only until that frame is due
 				let now = std::time::Instant::now();
-				let wait = if wanted.is_empty() { later.iter().map(|(at, _)| at.saturating_duration_since(now)).min() } else { Some(clock.left()) };
-				let first = match wait {
-					None => match rx.recv() {
-						Ok(feed) => Some(feed),
-						Err(_) => return,
-					},
-					Some(left) if left > SPIN => match rx.recv_timeout(left - SPIN) {
-						Ok(feed) => Some(feed),
-						Err(mpsc::RecvTimeoutError::Timeout) => None,
-						Err(mpsc::RecvTimeoutError::Disconnected) => return,
-					},
-					Some(_) => None,
+				let first = if let Some(until) = starved_until {
+					let left = until.saturating_duration_since(now);
+					if left.is_zero() {
+						None
+					} else {
+						match rx.recv_timeout(left) {
+							Ok(feed) => Some(feed),
+							Err(mpsc::RecvTimeoutError::Timeout) => None,
+							Err(mpsc::RecvTimeoutError::Disconnected) => return,
+						}
+					}
+				} else {
+					// idle until a pane wants a frame, then only until that frame is due
+					let wait = if wanted.is_empty() { later.iter().map(|(at, _)| at.saturating_duration_since(now)).min() } else { Some(clock.left()) };
+					match wait {
+						None => match rx.recv() {
+							Ok(feed) => Some(feed),
+							Err(_) => return,
+						},
+						Some(left) if left > SPIN => match rx.recv_timeout(left - SPIN) {
+							Ok(feed) => Some(feed),
+							Err(mpsc::RecvTimeoutError::Timeout) => None,
+							Err(mpsc::RecvTimeoutError::Disconnected) => return,
+						},
+						Some(_) => None,
+					}
 				};
 				{
 					nc_tracy::zone!("render worker batch");
@@ -228,7 +242,12 @@ pub fn start(world: mpsc::Sender<Input>, ctx: egui::Context, srgb: bool, device:
 				}
 				// retries ride along with a real frame, or run off the beat when nothing else is going
 				let now = std::time::Instant::now();
-				if !wanted.is_empty() && clock.left() <= SPIN {
+				if let Some(until) = starved_until {
+					if now < until {
+						continue;
+					}
+					starved_until = None;
+				} else if !wanted.is_empty() && clock.left() <= SPIN {
 					clock.tick(render.cap);
 				} else if !wanted.is_empty() || later.iter().all(|(at, _)| *at > now) {
 					continue;
@@ -258,7 +277,7 @@ pub fn start(world: mpsc::Sender<Input>, ctx: egui::Context, srgb: bool, device:
 					ctx.request_repaint();
 				}
 				if !wanted.is_empty() {
-					clock.delay(STARVED);
+					starved_until = Some(std::time::Instant::now() + STARVED);
 				}
 			}
 		})
@@ -343,6 +362,8 @@ struct Out {
 	atlas: Atlas,
 	list: Option<DrawList>,
 	built: u64,
+	sight: Option<(u64, Option<Sight>)>,
+	screen_layout: Option<(u64, Option<[i32; 4]>)>,
 	canvas_extra: [u32; 2],
 }
 
@@ -370,11 +391,15 @@ impl Render {
 			}
 			Feed::File(id, bytes) => {
 				let dependencies = icons::needs(&bytes).into_iter().collect();
-				self.maptext.add_font(&bytes);
+				let font = self.maptext.add_font(&bytes);
 				self.files.write().insert(id, bytes);
+				let before = self.slots.len();
 				self.slots.retain(|_, slot| matches!(slot, IconSlot::Ready(_)));
+				let retried = self.slots.len() != before;
 				self.arrivals += 1;
-				self.generation += 1;
+				if font || retried || self.asked.contains(&id) || self.outs.values().any(|out| out.list.as_ref().is_some_and(|l| l.need.contains(&id))) {
+					self.generation += 1;
+				}
 				self.want(&dependencies);
 			}
 			Feed::Decoded(id, slot) => {
@@ -391,7 +416,7 @@ impl Render {
 				}
 			}
 			Feed::Open { key, map, slot } => {
-				self.outs.insert(key, Out { map, slot, gpu: None, stream: self.device.as_ref().map(|device| device.work.stream(3)), last: None, atlas: Atlas::default(), list: None, built: 0, canvas_extra: [0; 2] });
+				self.outs.insert(key, Out { map, slot, gpu: None, stream: self.device.as_ref().map(|device| device.work.stream(3)), last: None, atlas: Atlas::default(), list: None, built: 0, sight: None, screen_layout: None, canvas_extra: [0; 2] });
 			}
 			Feed::Frame(key, cap) => {
 				self.cap = cap;
@@ -444,11 +469,13 @@ impl Render {
 
 	fn want(&mut self, need: &FastSet<u32>) {
 		let mut missing = Vec::new();
+		let mut files = None;
 		for &id in need {
 			if self.slots.contains_key(&id) || self.decoding.contains_key(&id) {
 				continue;
 			}
-			if self.files.read().contains_key(&id) {
+			let files = files.get_or_insert_with(|| self.files.read());
+			if files.contains_key(&id) {
 				self.decoding.insert(id, self.arrivals);
 				let _ = self.decode.send(id);
 			} else if self.asked.insert(id) {
@@ -490,15 +517,17 @@ impl Render {
 		};
 		let stale = out.built != self.generation;
 		if stale || out.list.as_ref().is_none_or(|l| l.animated > 0) {
-			let sight = {
+			if out.map.is_none() && out.sight.as_ref().is_none_or(|(g, _)| *g != self.generation) {
 				nc_tracy::zone!("sight");
-				Sight::new(&self.world).filter(|_| out.map.is_none())
-			};
+				out.sight = Some((self.generation, Sight::new(&self.world)));
+			}
+			let sight = out.sight.as_ref().and_then(|(_, s)| s.as_ref());
 			// an unchanged world with only animations running redraws just those atoms
-			let patched = !stale && out.list.as_mut().is_some_and(|list| drawlist::reanimate(list, &self.world, &self.slots, &looker, sight.as_ref(), &setup, (tile, tile)));
+			let patched = !stale && out.list.as_mut().is_some_and(|list| drawlist::reanimate(list, &self.world, &self.slots, &looker, sight, &setup, (tile, tile)));
 			nc_tracy::plot!("drawlist incremental", u32::from(patched));
-			if patched && std::env::var_os("NC_CHECK_REANIMATE").is_some() {
-				let full = drawlist::build(&self.world, &self.slots, &looker, sight.as_ref(), &setup, (tile, tile));
+			static CHECK_REANIMATE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+			if patched && *CHECK_REANIMATE.get_or_init(|| std::env::var_os("NC_CHECK_REANIMATE").is_some()) {
+				let full = drawlist::build(&self.world, &self.slots, &looker, sight, &setup, (tile, tile));
 				let list = out.list.as_ref().expect("patched");
 				let mut bad = (list.arena.len() != full.arena.len()) as usize;
 				for (i, (a, b)) in list.arena.iter().zip(&full.arena).enumerate() {
@@ -516,7 +545,7 @@ impl Render {
 				let need = out.list.as_ref().map(|l| l.need.clone()).unwrap_or_default();
 				self.want(&need);
 			} else {
-				let list = drawlist::build(&self.world, &self.slots, &looker, sight.as_ref(), &setup, (tile, tile));
+				let list = drawlist::build(&self.world, &self.slots, &looker, sight, &setup, (tile, tile));
 				self.want(&list.need);
 				self.texts(&list);
 				out.list = Some(list);
@@ -524,9 +553,14 @@ impl Render {
 			}
 		}
 		let world = &self.world;
+		if out.screen_layout.as_ref().is_none_or(|(g, _)| *g != self.generation) {
+			let layout = drawlist::screen_layout(world, &self.slots, world.view_size(), (tile, tile), out.map.as_deref());
+			out.screen_layout = Some((self.generation, layout));
+		}
+		let layout = out.screen_layout.and_then(|(_, l)| l);
 		let (view, cam_glide) = match &out.map {
-			None => camera(world, &self.slots, now, tile)?,
-			Some(map) => (pane_camera(world, &self.slots, tile, map)?, None),
+			None => camera(world, layout, now, tile)?,
+			Some(_) => (pane_camera(layout, tile)?, None),
 		};
 		let (base, shown) = compose::frame_of(&view, tile);
 		let [ex, ey] = out.canvas_extra;
@@ -570,9 +604,14 @@ impl Render {
 		let mut composed = composed;
 		let picks = std::mem::take(&mut composed.picks);
 		let uploads = std::mem::take(&mut out.atlas.uploads);
+		let same = uploads.is_empty() && out.last.as_ref().is_some_and(|(last_frame, last)| *last_frame == frame && composed.same_picture(last));
 		let shown_out = self.device.as_ref().and_then(|shared| {
 			let (device, queue) = (&shared.gpu, &shared.queue);
 			let gpu = out.gpu.get_or_insert_with(|| Gpu::new(device, queue, Arc::default()));
+			if same && let Some(prev) = gpu.output() {
+				drop(permit);
+				return Some(prev);
+			}
 			let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("map") });
 			let mut buffers = gpu.run(device, queue, &mut encoder, &composed, frame, &uploads);
 			buffers.push({
@@ -583,7 +622,9 @@ impl Render {
 			out.stream.as_ref().expect("GPU stream").publish(permit.expect("reserved frame"), buffers, &self.ctx);
 			gpu.output()
 		});
-		out.last = Some((frame, composed));
+		if !same {
+			out.last = Some((frame, composed));
+		}
 		#[cfg(feature = "debug")]
 		if self.snapshot.remove(&out.map) {
 			match self.save_snapshot(out, frame, shown, now, &offset) {
@@ -710,12 +751,22 @@ fn setup(world: &World, tile: f32, icons: &FastMap<u32, IconSlot>, now: f64) -> 
 	}
 }
 
-fn camera(world: &World, icons: &FastMap<u32, IconSlot>, now: f64, tile: f32) -> Option<(ViewBox, Option<[f32; 2]>)> {
+fn camera(world: &World, layout: Option<[i32; 4]>, now: f64, tile: f32) -> Option<(ViewBox, Option<[f32; 2]>)> {
 	let view = world.view.as_ref()?;
 	let (vx, vy, _) = view.virtual_eye_tile?;
-	let glide = world.camera.as_ref().and_then(|g| glide::sample(g, now, tile));
+	// when the eye is something else (like whoever's carrying you), stock copies that atom's glide every tick
+	// and ignores the header's speed, which is your own mob's glide_size
+	let followed = (view.eye != nc_renderer::types::Ref::atom(AtomKind::Mob, view.mob))
+		.then(|| view.eye.atom_kind().and_then(|kind| world.get(kind, view.eye.id)))
+		.flatten()
+		.filter(|thing| thing.tile.is_some());
+	let glide = match followed {
+		Some(thing) => thing.glide.as_ref(),
+		None => world.camera.as_ref(),
+	}
+	.and_then(|g| glide::sample(g, now, tile));
 	let size = (i32::from(view.size[0]), i32::from(view.size[1]));
-	let [sx0, sy0, sx1, sy1] = drawlist::screen_layout(world, icons, size, (tile, tile), None).unwrap_or([0, 0, size.0, size.1]);
+	let [sx0, sy0, sx1, sy1] = layout.unwrap_or([0, 0, size.0, size.1]);
 	let [gx, gy] = glide.unwrap_or_default();
 	let x = vx as f32 - (size.0 >> 1) as f32 + (sx0 + sx1) as f32 / 2.0 + gx / tile;
 	let y = vy as f32 - (size.1 >> 1) as f32 + (sy0 + sy1) as f32 / 2.0 + gy / tile;
@@ -729,8 +780,8 @@ fn camera(world: &World, icons: &FastMap<u32, IconSlot>, now: f64, tile: f32) ->
 	Some((view, glide))
 }
 
-fn pane_camera(world: &World, icons: &FastMap<u32, IconSlot>, tile: f32, map: &str) -> Option<ViewBox> {
-	let [x0, y0, x1, y1] = drawlist::screen_layout(world, icons, world.view_size(), (tile, tile), Some(map))?;
+fn pane_camera(layout: Option<[i32; 4]>, tile: f32) -> Option<ViewBox> {
+	let [x0, y0, x1, y1] = layout?;
 	Some(ViewBox { x: x0 as f32 * tile, y: y0 as f32 * tile, w: (x1 - x0) as f32 * tile, h: (y1 - y0) as f32 * tile })
 }
 

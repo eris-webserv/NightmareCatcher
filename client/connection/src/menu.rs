@@ -17,13 +17,19 @@ impl State {
 		self.mobs.get(&self.player?)?.pos
 	}
 
+	// a mob inside a bag has no tile of its own, but its eye still sits on the turf outside,
+	// so ranges count from there. usr.loc checks keep using player_tile: the bag isn't the floor
+	fn reach_tile(&self) -> Option<(u16, u16, u16)> {
+		self.player_tile().or_else(|| Some((self.eye.eye[0], self.eye.eye[1], self.grid_z()?)))
+	}
+
 	fn tile(&self, (kind, id): (u8, u32)) -> Option<(u16, u16, u16)> {
 		match kind {
 			OBJ => self.objs.get(&id)?.pos,
 			MOB => self.mobs.get(&id)?.pos,
 			TURF => {
 				let (x, y) = tag::turf_xy(id);
-				Some((x, y, self.player_tile()?.2))
+				Some((x, y, self.reach_tile()?.2))
 			}
 			_ => None,
 		}
@@ -39,7 +45,7 @@ impl State {
 			255 => return false,
 			n => [i32::from(n); 2],
 		};
-		let (Some(a), Some(p)) = (self.tile(target), self.player_tile()) else { return false };
+		let (Some(a), Some(p)) = (self.tile(target), self.reach_tile()) else { return false };
 		a.2 == p.2 && (i32::from(a.0) - i32::from(p.0)).abs() <= reach[0] && (i32::from(a.1) - i32::from(p.1)).abs() <= reach[1]
 	}
 
@@ -138,5 +144,26 @@ impl State {
 			.collect();
 		out.sort_by_key(|e| e.name.to_ascii_lowercase());
 		out
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::state::{Atom, Model};
+
+	#[test]
+	fn floor_is_in_reach_from_inside_a_bag() {
+		let mut state = State::new();
+		state.player = Some(7);
+		state.mobs.insert(7, Atom::default());
+		state.objs.insert(3, Atom { pos: Some((11, 10, 2)), ..Atom::default() });
+		state.eye.eye = [10, 10];
+		state.turf_grid((0, 0, 2), true);
+		let view = Scope { kind: 1, range: 1 };
+		assert!(state.in_scope((OBJ, 3), view));
+		assert!(state.in_scope(tag::turf(11, 10), view));
+		// usr.loc is the bag, not the floor under it
+		assert!(!state.in_scope(tag::turf(10, 10), Scope { kind: 0, range: 0 }));
 	}
 }

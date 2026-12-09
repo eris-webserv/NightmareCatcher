@@ -90,6 +90,7 @@ pub struct Gpu {
 	bind1: Vec<wgpu::BindGroup>,
 	bind1_atlas: wgpu::BindGroup,
 	sampler: wgpu::Sampler,
+	linear_sampler: wgpu::Sampler,
 	particles: particles::Textures,
 	pool: Pool,
 	passes: passes::Passes,
@@ -221,6 +222,15 @@ fn uniform_entry(binding: u32, visibility: wgpu::ShaderStages) -> wgpu::BindGrou
 	}
 }
 
+pub(super) fn sampler_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+	wgpu::BindGroupLayoutEntry {
+		binding,
+		visibility: wgpu::ShaderStages::FRAGMENT,
+		ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+		count: None,
+	}
+}
+
 fn blend_state(blend: Blend) -> Option<wgpu::BlendState> {
 	use wgpu::{BlendComponent as C, BlendFactor as F, BlendOperation as O};
 	let c = |src_factor, dst_factor, operation| C {
@@ -284,18 +294,14 @@ impl Gpu {
 				uniform_entry(0, wgpu::ShaderStages::VERTEX),
 				storage_entry(1),
 				storage_entry(2),
+				sampler_entry(3),
 			],
 		});
 		let layout1 = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
 			label: Some("sprite textures"),
 			entries: &[
 				texture_entry(0, wgpu::TextureViewDimension::D2Array),
-				wgpu::BindGroupLayoutEntry {
-					binding: 2,
-					visibility: wgpu::ShaderStages::FRAGMENT,
-					ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-					count: None,
-				},
+				sampler_entry(2),
 			],
 		});
 		let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -347,7 +353,17 @@ impl Gpu {
 		let view = buffer(device, "view", 16, wgpu::BufferUsages::UNIFORM);
 		let sprites = buffer(device, "sprites", 64 * 1024, wgpu::BufferUsages::STORAGE);
 		let steps = buffer(device, "steps", 80 * 256, wgpu::BufferUsages::STORAGE);
-		let bind0 = Self::bind0(device, &layout0, &view, &sprites, &steps);
+		let linear_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+			label: Some("linear"),
+			address_mode_u: wgpu::AddressMode::ClampToEdge,
+			address_mode_v: wgpu::AddressMode::ClampToEdge,
+			address_mode_w: wgpu::AddressMode::ClampToEdge,
+			mag_filter: wgpu::FilterMode::Linear,
+			min_filter: wgpu::FilterMode::Linear,
+			mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+			..Default::default()
+		});
+		let bind0 = Self::bind0(device, &layout0, &view, &sprites, &steps, &linear_sampler);
 		let atlas = device.create_texture(&wgpu::TextureDescriptor {
 			label: Some("atlas"),
 			size: wgpu::Extent3d {
@@ -390,9 +406,10 @@ impl Gpu {
 			bind1: Vec::new(),
 			bind1_atlas,
 			sampler,
+			linear_sampler: linear_sampler.clone(),
 			particles: particles::Textures::default(),
 			pool: Pool::default(),
-			passes: passes::Passes::new(device),
+			passes: passes::Passes::new(device, linear_sampler),
 			out: None,
 			outputs: Vec::new(),
 			uploads: upload::Uploads::new(device),
@@ -407,6 +424,7 @@ impl Gpu {
 		view: &wgpu::Buffer,
 		sprites: &wgpu::Buffer,
 		steps: &wgpu::Buffer,
+		linear_sampler: &wgpu::Sampler,
 	) -> wgpu::BindGroup {
 		device.create_bind_group(&wgpu::BindGroupDescriptor {
 			label: Some("sprite frame"),
@@ -423,6 +441,10 @@ impl Gpu {
 				wgpu::BindGroupEntry {
 					binding: 2,
 					resource: steps.as_entire_binding(),
+				},
+				wgpu::BindGroupEntry {
+					binding: 3,
+					resource: wgpu::BindingResource::Sampler(linear_sampler),
 				},
 			],
 		})
@@ -577,6 +599,7 @@ impl Gpu {
 					&self.view,
 					&self.sprites,
 					&self.steps,
+					&self.linear_sampler,
 				);
 			}
 			self.uploads.buffer(encoder, &self.sprites, sprites);

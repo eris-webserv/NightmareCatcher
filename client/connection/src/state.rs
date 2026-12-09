@@ -4,7 +4,7 @@ use nc_renderer::{
 	anim::{AnimRec, MsgStep},
 	map_types::MapType,
 	particles::Set,
-	types::{AtomKind, FastMap, NONE, Ref},
+	types::{AtomKind, FastMap, FastSet, NONE, Ref},
 	world::{Delta, FlickInfo, ImageInfo, Look, Member, Rect, Thing, ViewInfo},
 };
 pub use wire::client::{
@@ -104,6 +104,7 @@ pub struct State {
 	pub screen: Vec<(AtomKind, u32)>,
 	pub images: FastMap<u32, Image>,
 	image_order: u64,
+	early_flicks: FastMap<(AtomKind, u32), FlickInfo>,
 	pub anims: FastMap<Ref, Arc<AnimRec>>,
 	pub bounds: Bounds,
 	pub icon_size: [u16; 2],
@@ -113,6 +114,18 @@ pub struct State {
 	pub eye: Eye,
 	pub resources: Vec<(u32, u8)>,
 	pub skin: Option<String>,
+	stats_dirty: bool,
+	verbs_dirty: bool,
+}
+
+impl State {
+	pub fn take_stats_dirty(&mut self) -> bool {
+		std::mem::take(&mut self.stats_dirty)
+	}
+
+	pub fn take_verbs_dirty(&mut self) -> bool {
+		std::mem::take(&mut self.verbs_dirty)
+	}
 }
 
 impl Model for State {
@@ -121,6 +134,7 @@ impl Model for State {
 	}
 
 	fn stats(&mut self) -> &mut Stats {
+		self.stats_dirty = true;
 		&mut self.stats
 	}
 
@@ -211,6 +225,9 @@ impl Model for State {
 	fn appearance(&mut self, id: u32, look: Look, extra: Extra) {
 		self.appearances.insert(id, Arc::new(look));
 		self.extra.insert(id, extra);
+		if self.client_app == Some(id) || self.player.and_then(|p| self.mobs.get(&p)).is_some_and(|m| m.app == id) {
+			self.verbs_dirty = true;
+		}
 		self.pending.apps.push(id);
 	}
 
@@ -259,6 +276,7 @@ impl Model for State {
 
 	fn verb(&mut self, id: u32, verb: Verb) {
 		self.verbs.insert(id, verb);
+		self.verbs_dirty = true;
 	}
 
 	fn ticks(&mut self, ms: [u32; 2]) {
@@ -266,7 +284,10 @@ impl Model for State {
 	}
 
 	fn client_app(&mut self, app: u32) {
-		self.client_app = Some(app);
+		if self.client_app != Some(app) {
+			self.client_app = Some(app);
+			self.verbs_dirty = true;
+		}
 	}
 
 	fn interest(&mut self, interest: Interest) {
@@ -286,13 +307,24 @@ impl Model for State {
 	}
 
 	fn flick(&mut self, kind: u8, id: u32, flick: FlickInfo) {
-		if let Some(atom) = self.atom_mut(kind, id) {
-			atom.flick = Some(flick);
+		let key = match kind {
+			2 => (AtomKind::Obj, id),
+			3 => (AtomKind::Mob, id),
+			_ => return,
+		};
+		match self.atom_mut(kind, id) {
+			Some(atom) => atom.flick = Some(flick),
+			None => {
+				self.early_flicks.insert(key, flick);
+			}
 		}
 	}
 
 	fn player(&mut self, id: u32) {
-		self.player = Some(id);
+		if self.player != Some(id) {
+			self.player = Some(id);
+			self.verbs_dirty = true;
+		}
 	}
 
 	fn screen(&mut self, edits: Vec<Screen>) {
@@ -336,6 +368,10 @@ impl Model for State {
 impl State {
 	pub fn new() -> Self {
 		Self { icon_size: [32, 32], tick_ms: [100, 100], ..Self::default() }
+	}
+
+	pub(crate) fn grid_z(&self) -> Option<u16> {
+		self.grid.as_ref().map(|g| g.z)
 	}
 
 	fn drop_anim(&mut self, target: Ref) {
@@ -406,18 +442,26 @@ impl State {
 		let fresh = atom.serial != serial;
 		let old_pos = atom.pos;
 		if fresh {
-			*atom = Atom { serial, ..Atom::default() };
+			*atom = Atom { serial, flick: self.early_flicks.remove(&key), ..Atom::default() };
 		}
 		let mut moved = None;
+		let mut reordered = fresh;
+		let mut app_changed = fresh;
 		match field {
 			Field::Pos(p) => {
 				atom.pos = p;
 				moved = Some(p);
 			}
-			Field::Next(next) => atom.next = next,
+			Field::Next(next) => {
+				if atom.next != next {
+					atom.next = next;
+					reordered = true;
+				}
+			}
 			Field::Dir(dir) => atom.dir = dir,
 			Field::App(app) if app != atom.app => {
 				atom.app = app;
+				app_changed = true;
 				if restart || fresh {
 					atom.app_t = Some(now_ms());
 				}
@@ -429,7 +473,10 @@ impl State {
 			Field::Particles(v) => atom.particles = v,
 			_ => {}
 		}
-		if let Some(pos) = atom.pos {
+		if app_changed && kind == AtomKind::Mob && self.player == Some(id) {
+			self.verbs_dirty = true;
+		}
+		if reordered && let Some(pos) = atom.pos {
 			self.pending.cells.insert(self.cell(pos));
 		}
 		if fresh {
@@ -534,6 +581,8 @@ impl State {
 	pub fn take_delta(&mut self) -> Delta {
 		nc_tracy::zone!("State::take_delta");
 		let pending = std::mem::take(&mut self.pending);
+		let now = now_ms();
+		self.early_flicks.retain(|_, flick| now - flick.t < 1000.0);
 		let [mx, my, mz] = self.bounds.map.map(u32::from);
 		let mut delta = Delta {
 			time_ms: now_ms(),
@@ -588,6 +637,7 @@ impl State {
 			.map(|p| p.2),
 			_ => player.and_then(|(_, m)| m.pos).map(|p| p.2),
 		}
+		.or_else(|| self.grid_z())
 		.unwrap_or(0);
 		let [vw, vh] = self.bounds.view.map(u32::from);
 		let [ml, mb, mr, mt] = self.bounds.margins.map(u32::from);
@@ -623,11 +673,19 @@ impl State {
 }
 
 fn chain(items: &[(u32, &Atom)]) -> Vec<u32> {
-	let ids: BTreeSet<u32> = items.iter().map(|(id, _)| *id).collect();
-	let named: BTreeSet<u32> = items.iter().map(|(_, a)| a.next).filter(|n| ids.contains(n)).collect();
+	match items {
+		[] => return Vec::new(),
+		[(id, _)] => return vec![*id],
+		[(a, aa), (b, ba)] => {
+			return if ba.next == *a && aa.next != *b { vec![*b, *a] } else { vec![*a, *b] };
+		}
+		_ => {}
+	}
+	let ids: FastSet<u32> = items.iter().map(|(id, _)| *id).collect();
+	let named: FastSet<u32> = items.iter().map(|(_, a)| a.next).filter(|n| ids.contains(n)).collect();
 	let next: FastMap<u32, u32> = items.iter().map(|(id, a)| (*id, a.next)).collect();
 	let mut out = Vec::with_capacity(items.len());
-	let mut seen = BTreeSet::new();
+	let mut seen = FastSet::default();
 	for &(head, _) in items.iter().filter(|(id, _)| !named.contains(id)) {
 		let mut at = Some(head);
 		while let Some(id) = at.filter(|id| ids.contains(id) && seen.insert(*id)) {

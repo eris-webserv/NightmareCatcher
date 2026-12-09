@@ -554,14 +554,15 @@ impl Skin {
 			}
 			if prop == "parent" {
 				let short = id.rsplit('.').next().unwrap_or(&id);
+				// stock only deletes what winset/winclone made. tg's login macro wipe leans on that to keep the skin's Shift macros
 				if value.is_empty() || value == "null" {
-					if let Some(i) = self.index(&id) {
+					if let Some(i) = self.index(&id).filter(|&i| self.controls[i].flag("runtime", false)) {
 						self.controls.remove(i);
 					}
 				} else if self.find(&id).is_none() {
 					let window = self.controls.iter().any(|c| c.window == value && c.kind() == "MAIN");
 					let menu_item = self.find(&value).filter(|c| c.kind() == "MENU").map(|c| (c.window.clone(), c.id.clone()));
-					let (home, props) = if window {
+					let (home, mut props) = if window {
 						(value.clone(), Props::new())
 					} else if self.controls.iter().any(|c| c.kind() == "MENU" && c.window.eq_ignore_ascii_case(&value)) {
 						(value.clone(), Props::from([("type".into(), "MENU".into())]))
@@ -572,6 +573,7 @@ impl Skin {
 					};
 					let taken = self.controls.iter().any(|c| c.id == short);
 					let id = if taken && window { format!("{value}.{short}") } else { short.to_owned() };
+					props.insert("runtime".into(), "true".into());
 					self.controls.push(Control { id, window: home, props });
 				}
 			}
@@ -615,6 +617,7 @@ impl Skin {
 				c.id = format!("{to}.{id}");
 			}
 			c.window = to.into();
+			c.props.insert("runtime".into(), "true".into());
 			self.controls.push(c);
 		}
 	}

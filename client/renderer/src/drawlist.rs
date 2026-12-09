@@ -805,6 +805,7 @@ impl Builder<'_> {
 				r.icon = self.own_icon(&ma);
 			}
 			let src = Src {
+				mover: src.mover.or(Some((kind, id))),
 				atom: if mf & VIS_INHERIT_ID != 0 { src.atom } else { Some((Member::Atom(kind, id), thing.app)) },
 				anchor: if mf & VIS_INHERIT_ID != 0 { src.anchor } else { Some([r.x, r.y]) },
 				..src.clone()
@@ -1174,7 +1175,11 @@ pub fn reanimate(list: &mut DrawList, world: &World, icons: &FastMap<u32, IconSl
 	}
 	let mut b = builder(world, icons, look, sight, setup, tile, list.spans.iter().map(|s| s.range.len()).sum());
 	let view = world.view_size();
-	let screen_at = screen_layout(world, icons, view, tile, setup.map.as_deref());
+	let screen_at = if list.spans.iter().any(|s| matches!(s.call, Call::Screen(..))) {
+		screen_layout(world, icons, view, tile, setup.map.as_deref())
+	} else {
+		None
+	};
 	let mut fresh = Vec::with_capacity(list.spans.len());
 	let mut alive = Vec::with_capacity(list.spans.len());
 	for span in &list.spans {

@@ -212,6 +212,7 @@ pub struct View {
 	custom_cursor: Mutex<Option<CustomCursor>>,
 	title: Mutex<String>,
 	tooltip: Mutex<String>,
+	selection: Mutex<String>,
 	menu: Mutex<Option<Menu>>,
 	document: Mutex<String>,
 	pending: Mutex<Option<String>>,
@@ -435,6 +436,9 @@ wrap_render_handler! {
 			info.rect = cef::Rect { width: g.screen[0].max(g.size[0]), height: g.screen[1].max(g.size[1]), ..Default::default() };
 			info.available_rect = info.rect.clone();
 			1
+		}
+		fn on_text_selection_changed(&self, _browser: Option<&mut Browser>, text: Option<&CefString>, _range: Option<&cef::Range>) {
+			*self.view.selection.lock() = text.map(|t| t.to_string()).unwrap_or_default();
 		}
 		fn on_popup_show(&self, _browser: Option<&mut Browser>, show: i32) {
 			if show == 0 {
@@ -1013,6 +1017,7 @@ impl WebView {
 			custom_cursor: Mutex::new(None),
 			title: Mutex::default(),
 			tooltip: Mutex::default(),
+			selection: Mutex::default(),
 			menu: Mutex::new(None),
 			document: Mutex::new(String::new()),
 			pending: Mutex::new(None),
@@ -1255,6 +1260,16 @@ impl WebView {
 	pub fn paste(&self) {
 		if let Some(frame) = self.focused_frame() {
 			frame.paste();
+		}
+	}
+
+	pub fn selection(&self) -> String {
+		self.view.selection.lock().clone()
+	}
+
+	pub fn insert_text(&self, text: &str) {
+		if let Some(host) = self.host() {
+			host.ime_commit_text(Some(&text.into()), None, 0);
 		}
 	}
 

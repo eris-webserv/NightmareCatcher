@@ -2,7 +2,9 @@ use std::borrow::Cow;
 
 use bytemuck::{Pod, Zeroable};
 
-use super::{FORMAT, buffer, storage_entry, surfaces::Pool, texture_entry, uniform_entry};
+use super::{
+	FORMAT, buffer, sampler_entry, storage_entry, surfaces::Pool, texture_entry, uniform_entry,
+};
 use crate::{compose::Frame, types::FastMap};
 
 const COMMON: &str = include_str!("common.wgsl");
@@ -71,6 +73,7 @@ pub struct Passes {
 	frame: wgpu::Buffer,
 	params: wgpu::Buffer,
 	taps: wgpu::Buffer,
+	linear_sampler: wgpu::Sampler,
 	bind0: wgpu::BindGroup,
 	modules: FastMap<&'static str, wgpu::ShaderModule>,
 	pipelines: FastMap<Shader, wgpu::RenderPipeline>,
@@ -79,7 +82,7 @@ pub struct Passes {
 }
 
 impl Passes {
-	pub fn new(device: &wgpu::Device) -> Self {
+	pub fn new(device: &wgpu::Device, linear_sampler: wgpu::Sampler) -> Self {
 		let vertex_fragment = wgpu::ShaderStages::VERTEX_FRAGMENT;
 		let layout0 = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
 			label: Some("pass frame"),
@@ -87,6 +90,7 @@ impl Passes {
 				uniform_entry(0, vertex_fragment),
 				storage_entry(1),
 				storage_entry(2),
+				sampler_entry(3),
 			],
 		});
 		let layout1 = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -110,7 +114,7 @@ impl Passes {
 			wgpu::BufferUsages::STORAGE,
 		);
 		let taps = buffer(device, "taps", 1024, wgpu::BufferUsages::STORAGE);
-		let bind0 = Self::bind0(device, &layout0, &frame, &params, &taps);
+		let bind0 = Self::bind0(device, &layout0, &frame, &params, &taps, &linear_sampler);
 		let none = device
 			.create_texture(&wgpu::TextureDescriptor {
 				label: Some("no second image"),
@@ -134,6 +138,7 @@ impl Passes {
 			frame,
 			params,
 			taps,
+			linear_sampler,
 			bind0,
 			modules: FastMap::default(),
 			pipelines: FastMap::default(),
@@ -148,6 +153,7 @@ impl Passes {
 		frame: &wgpu::Buffer,
 		params: &wgpu::Buffer,
 		taps: &wgpu::Buffer,
+		linear_sampler: &wgpu::Sampler,
 	) -> wgpu::BindGroup {
 		fn entry(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
 			wgpu::BindGroupEntry {
@@ -158,7 +164,15 @@ impl Passes {
 		device.create_bind_group(&wgpu::BindGroupDescriptor {
 			label: Some("pass frame"),
 			layout,
-			entries: &[entry(0, frame), entry(1, params), entry(2, taps)],
+			entries: &[
+				entry(0, frame),
+				entry(1, params),
+				entry(2, taps),
+				wgpu::BindGroupEntry {
+					binding: 3,
+					resource: wgpu::BindingResource::Sampler(linear_sampler),
+				},
+			],
 		})
 	}
 
@@ -199,7 +213,14 @@ impl Passes {
 			}
 		}
 		if grown {
-			self.bind0 = Self::bind0(device, &self.layout0, &self.frame, &self.params, &self.taps);
+			self.bind0 = Self::bind0(
+				device,
+				&self.layout0,
+				&self.frame,
+				&self.params,
+				&self.taps,
+				&self.linear_sampler,
+			);
 		}
 	}
 

@@ -36,7 +36,6 @@ pub struct App {
 	guest: bool,
 	notes: mpsc::Receiver<Note>,
 	ctx: egui::Context,
-	_cef: nc_webview::Runtime,
 	srgb: bool,
 	device: Option<crate::map::Device>,
 	state: Option<eframe::egui_wgpu::RenderState>,
@@ -53,7 +52,6 @@ impl App {
 		settings: Settings,
 		address: Option<SocketAddr>,
 		credentials: Option<Credentials>,
-		cef: nc_webview::Runtime,
 	) -> Self {
 		ui::fonts(&cc.egui_ctx);
 		// egui eats ctrl+q (quit) and ctrl+plus/minus (zoom) by default; those belong to macros and pages
@@ -82,7 +80,6 @@ impl App {
 			guest: false,
 			notes,
 			ctx: cc.egui_ctx.clone(),
-			_cef: cef,
 			srgb,
 			device,
 			state: cc.wgpu_render_state.clone(),
