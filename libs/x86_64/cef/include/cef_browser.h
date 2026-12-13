@@ -736,6 +736,7 @@ public:
 
   ///
   /// Send a key event to the browser.
+  /// DEPRECATED: Use SendKeyboardEvent with CefKeyboardInputEvent instead.
   ///
   /*--cef()--*/
   virtual void SendKeyEvent(const CefKeyEvent &event) = 0;
@@ -743,6 +744,7 @@ public:
   ///
   /// Send a mouse click event to the browser. The |x| and |y| coordinates are
   /// relative to the upper-left corner of the view.
+  /// DEPRECATED: Use SendMouseEvent with CefMouseInputEvent instead.
   ///
   /*--cef()--*/
   virtual void SendMouseClickEvent(const CefMouseEvent &event,
@@ -752,6 +754,7 @@ public:
   ///
   /// Send a mouse move event to the browser. The |x| and |y| coordinates are
   /// relative to the upper-left corner of the view.
+  /// DEPRECATED: Use SendMouseEvent with CefMouseInputEvent instead.
   ///
   /*--cef()--*/
   virtual void SendMouseMoveEvent(const CefMouseEvent &event,
@@ -764,13 +767,33 @@ public:
   /// respectively. In order to scroll inside select popups with window
   /// rendering disabled CefRenderHandler::GetScreenPoint should be implemented
   /// properly.
+  /// DEPRECATED: Use SendWheelEvent with CefWheelInputEvent instead.
   ///
   /*--cef()--*/
   virtual void SendMouseWheelEvent(const CefMouseEvent &event, int deltaX,
                                    int deltaY) = 0;
 
   ///
-  /// Send a touch event to the browser for a windowless browser.
+  /// Send a portable touch event to web content. Supports off-screen and native
+  /// browser views with Chromium input routing, including out-of-process
+  /// frames. May be called on any thread. Coordinates are in DIPs relative to
+  /// the upper-left corner of the browser view.
+  ///
+  /// Send coherent pressed/moved/released or cancelled sequences with a unique
+  /// ID for each active contact. Delivers raw DOM touch events and lets
+  /// Chromium recognize gestures. Web-content processing and
+  /// CefInputHandler::OnPreGestureEvent apply to the generated gestures.
+  /// Invalid event data is ignored with a warning. Invalid contact sequencing
+  /// is silently ignored.
+  ///
+  /// For windowed browsers, events enter the native browser view's touch-
+  /// processing path, including gesture recognition and touch acknowledgments.
+  /// This does not synthesize native OS touch events or require a physical
+  /// touchscreen or --touch-events=enabled. The caller must manage browser
+  /// focus.
+  ///
+  /// To submit an already recognized gesture without raw touch delivery or
+  /// touch recognition, use SendGestureEvent with CefGestureInputEvent instead.
   ///
   /*--cef()--*/
   virtual void SendTouchEvent(const CefTouchEvent &event) = 0;
@@ -1086,15 +1109,15 @@ public:
   virtual void SetAxViewportCollapse(bool enabled) = 0;
 #endif
 
-#if CEF_API_ADDED(CEF_NEXT)
+#if CEF_API_ADDED(15800)
   ///
   /// Send a complete portable keyboard snapshot. Key identity and text are
   /// preserved without consulting the receiving keyboard layout. Zero timestamp
-  /// uses the dispatch time. Invalid snapshots are silently ignored, including
-  /// unsupported types/modifier bits, invalid nonzero DOM encodings, negative
-  /// timestamps, unterminated text buffers, and is_system_key values other than
-  /// zero or one. Supports off-screen and native browser views. May be called
-  /// on any thread.
+  /// uses the dispatch time. Invalid snapshots are ignored with a warning,
+  /// including unsupported types/modifier bits, invalid nonzero DOM encodings,
+  /// negative timestamps, unterminated text buffers, and is_system_key values
+  /// other than zero or one. Supports off-screen and native browser views. May
+  /// be called on any thread.
   ///
   /// For windowed browsers, events are forwarded directly to the focused web-
   /// content renderer, bypassing the native browser view's key-event entry
@@ -1102,15 +1125,82 @@ public:
   /// IME processing. Browser keyboard callbacks and unhandled-event fallback
   /// handling still apply, including Views accelerator handling.
   ///
-  /// Text in CEF_KEYEVENT_RAWKEYDOWN is metadata and does not generate a
-  /// CEF_KEYEVENT_CHAR event. For ordinary portable typing, send separate
+  /// Text in CEF_KEY_EVENT_RAWKEYDOWN is metadata and does not generate a
+  /// CEF_KEY_EVENT_CHAR event. For ordinary portable typing, send separate
   /// RAWKEYDOWN, CHAR, and KEYUP events. Native key conversion alone does not
   /// perform text insertion or IME composition. For off-screen IME composition,
   /// use ImeSetComposition and related methods.
   ///
-  /*--cef(added=next)--*/
+  /*--cef(added=15800)--*/
   virtual void SendKeyboardEvent(const CefKeyboardInputEvent &event) = 0;
-#endif // CEF_API_ADDED(CEF_NEXT)
+
+  ///
+  /// Send a portable mouse snapshot to web content. Supports off-screen and
+  /// native browser views with Chromium input routing, including out-of-process
+  /// frames. Events are injected directly into web content, bypassing native
+  /// controls and OS event synthesis. Zero timestamp uses the dispatch time.
+  /// Invalid snapshots are ignored with a warning. May be called on any thread.
+  /// Coordinates are in DIPs; provide both widget and screen positions.
+  ///
+  /// Down/up events must specify the changed button, click count, and the
+  /// held-button modifiers appropriate for that event.
+  ///
+  /// For windowed browsers, this bypasses the native browser view's mouse-
+  /// event entry point. It does not deliver events to browser chrome or Views
+  /// controls, or perform native focus/capture handling. The caller must manage
+  /// browser focus and any required native input capture. Web-content
+  /// processing and CefInputHandler::OnPreMouseEvent still apply.
+  ///
+  /*--cef(added=15800)--*/
+  virtual void SendMouseEvent(const CefMouseInputEvent &event) = 0;
+
+  ///
+  /// Send a portable gesture snapshot to web content. Supports off-screen and
+  /// native browser views with Chromium input routing, including out-of-process
+  /// frames. Events are injected directly into web content, bypassing native
+  /// controls and OS event synthesis. Zero timestamp uses the dispatch time.
+  /// Invalid snapshots are ignored with a warning. May be called on any thread.
+  /// Coordinates are in DIPs; provide both widget and screen positions.
+  ///
+  /// Send coherent begin/update/end sequences and populate only the fields
+  /// that apply to the gesture type. Chromium may consume or filter gestures
+  /// before the pre-handler, for example disabled pinch zoom.
+  ///
+  /// For windowed browsers, this bypasses the native browser view's gesture-
+  /// event entry point. It does not deliver events to browser chrome or Views
+  /// controls, or perform native focus/capture handling. The caller must manage
+  /// browser focus and any required native input capture. Web-content
+  /// processing and CefInputHandler::OnPreGestureEvent still apply.
+  ///
+  /// This submits an already recognized gesture without running a native
+  /// touch/trackpad recognizer or synthesizing the underlying DOM touch events.
+  /// For raw touch delivery and Chromium gesture recognition, use
+  /// SendTouchEvent instead.
+  ///
+  /*--cef(added=15800)--*/
+  virtual void SendGestureEvent(const CefGestureInputEvent &event) = 0;
+
+  ///
+  /// Send a portable wheel snapshot to web content. Supports off-screen and
+  /// native browser views with Chromium input routing, including out-of-process
+  /// frames. Events are injected directly into web content, bypassing native
+  /// controls and OS event synthesis. Zero timestamp uses the dispatch time.
+  /// Invalid snapshots are ignored with a warning. May be called on any thread.
+  /// Coordinates are in DIPs; provide both widget and screen positions.
+  ///
+  /// For windowed browsers, this bypasses native OS wheel-event dispatch and
+  /// translation. It does not deliver events to browser chrome or Views
+  /// controls, or perform native focus/capture handling. The caller must manage
+  /// browser focus and any required native input capture. DOM wheel listeners
+  /// and Chromium's wheel acknowledgment, scrolling and gesture processing
+  /// still apply. There is currently no CefInputHandler callback for wheels.
+  ///
+  /// Use this method for wheel/trackpad scrolling. SendGestureEvent submits
+  /// already recognized gestures and does not replace DOM wheel delivery.
+  ///
+  /*--cef(added=15800)--*/
+  virtual void SendWheelEvent(const CefWheelInputEvent &event) = 0;
+#endif // CEF_API_ADDED(15800)
 };
 
 #endif // CEF_INCLUDE_CEF_BROWSER_H_

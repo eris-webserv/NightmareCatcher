@@ -1,0 +1,18 @@
+diff --git a/content/browser/renderer_host/render_widget_host_view_base.cc b/content/browser/renderer_host/render_widget_host_view_base.cc
+--- a/content/browser/renderer_host/render_widget_host_view_base.cc
++++ b/content/browser/renderer_host/render_widget_host_view_base.cc
+@@ -611,11 +611,12 @@ void RenderWidgetHostViewBase::UpdateScreenInfo() {
+   if (ui::OzonePlatform::GetInstance()
+           ->GetPlatformRuntimeProperties()
+           .supports_per_window_scaling) {
++    auto& screen = new_screen_infos.mutable_current();
++    // Off-screen embedders supply the scale when there is no native window.
+     const float window_scale =
+         display::Screen::Get()
+             ->GetPreferredScaleFactorForView(GetNativeView())
+-            .value_or(1.0f);
+-    auto& screen = new_screen_infos.mutable_current();
++            .value_or(screen.device_scale_factor);
+     const float old = screen.device_scale_factor;
+     if (window_scale != old) {
+       VLOG(1) << __func__ << ": Overriding scale for screen '" << screen.label

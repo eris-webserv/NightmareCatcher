@@ -9,7 +9,7 @@
 // implementations. See the translator.README.txt file in the tools directory
 // for more information.
 //
-// $hash=1bb94b0f4bd643a839711e532decf0e9ed3caea1$
+// $hash=b417a9fbf10f8a5f61725e60f694bbd624dc5ac1$
 //
 
 #include "libcef_dll/cpptoc/client_cpptoc.h"
@@ -381,7 +381,7 @@ int CEF_CALLBACK client_on_process_message_received(
   return _retval;
 }
 
-#if CEF_API_ADDED(CEF_NEXT)
+#if CEF_API_ADDED(15800)
 struct _cef_input_handler_t *
     CEF_CALLBACK client_get_input_handler(struct _cef_client_t *self) {
   // AUTO-GENERATED CONTENT - DELETE THIS COMMENT BEFORE MODIFYING
@@ -398,7 +398,7 @@ struct _cef_input_handler_t *
   // Return type: refptr_same
   return CefInputHandlerCppToC_Wrap(_retval);
 }
-#endif // CEF_API_ADDED(CEF_NEXT)
+#endif // CEF_API_ADDED(15800)
 
 } // namespace
 
@@ -424,7 +424,7 @@ CefClientCppToC::CefClientCppToC() {
   GetStruct()->get_render_handler = client_get_render_handler;
   GetStruct()->get_request_handler = client_get_request_handler;
   GetStruct()->on_process_message_received = client_on_process_message_received;
-#if CEF_API_ADDED(CEF_NEXT)
+#if CEF_API_ADDED(15800)
   GetStruct()->get_input_handler = client_get_input_handler;
 #endif
 }

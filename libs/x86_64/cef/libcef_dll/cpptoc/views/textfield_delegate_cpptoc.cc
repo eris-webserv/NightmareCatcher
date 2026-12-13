@@ -9,7 +9,7 @@
 // implementations. See the translator.README.txt file in the tools directory
 // for more information.
 //
-// $hash=d456b758de3dbc1c130cfd1e54d58d769b27e664$
+// $hash=f2ce49ff4fc5eb7fa7f6ab78a0b081d66c2e0eb9$
 //
 
 #include "libcef_dll/cpptoc/views/textfield_delegate_cpptoc.h"
@@ -22,7 +22,7 @@ namespace {
 
 // MEMBER FUNCTIONS - Body may be edited by hand.
 
-#if CEF_API_ADDED(CEF_NEXT)
+#if CEF_API_ADDED(15800)
 int CEF_CALLBACK textfield_delegate_on_keyboard_event(
     struct _cef_textfield_delegate_t *self, struct _cef_textfield_t *textfield,
     const struct _cef_keyboard_input_event_t *event) {
@@ -62,7 +62,7 @@ int CEF_CALLBACK textfield_delegate_on_keyboard_event(
   // Return type: bool
   return _retval;
 }
-#endif // CEF_API_ADDED(CEF_NEXT)
+#endif // CEF_API_ADDED(15800)
 
 int CEF_CALLBACK textfield_delegate_on_key_event(
     struct _cef_textfield_delegate_t *self, struct _cef_textfield_t *textfield,
@@ -403,7 +403,7 @@ void CEF_CALLBACK textfield_delegate_on_theme_changed(
 CefTextfieldDelegateCppToC::CefTextfieldDelegateCppToC() {
   GetStruct()->on_key_event = textfield_delegate_on_key_event;
   GetStruct()->on_after_user_action = textfield_delegate_on_after_user_action;
-#if CEF_API_ADDED(CEF_NEXT)
+#if CEF_API_ADDED(15800)
   GetStruct()->on_keyboard_event = textfield_delegate_on_keyboard_event;
 #endif
   GetStruct()->base.get_preferred_size = textfield_delegate_get_preferred_size;

@@ -5,7 +5,7 @@ use std::{io, net::ToSocketAddrs, path::{Path, PathBuf}, process::{Command, Stdi
 fn client() -> io::Result<PathBuf> { client_for(&std::env::current_exe()?) }
 
 fn client_for(exe: &Path) -> io::Result<PathBuf> {
-    if let Some(root) = exe.ancestors().take(6).find(|directory| directory.join(byold::RECEIPT).is_file()) {
+    if let Some(root) = exe.ancestors().take(7).find(|directory| directory.join(byold::RECEIPT).is_file()) {
         let installed = byold::Installed::load(root)?;
         let client = installed.client_path(root);
         return client.canonicalize().map_err(|_| io::Error::other("The active installation receipt points to a missing NightmareCatcher executable."));
@@ -50,4 +50,3 @@ fn spawn(client: PathBuf, credentials: Credentials) -> io::Result<()> {
     std::thread::spawn(move || { let _ = child.wait(); });
     Ok(())
 }
-

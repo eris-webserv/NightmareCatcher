@@ -1,4 +1,5 @@
 mod bridge;
+pub mod clipboard;
 #[cfg(target_os = "macos")]
 pub mod mac;
 
@@ -206,13 +207,13 @@ pub struct View {
 	geometry: Mutex<Geometry>,
 	requested: Mutex<Option<Geometry>>,
 	paint: Mutex<Paint>,
+	request_paint: Arc<dyn Fn() + Send + Sync>,
 	sink: Option<Sink>,
 	popup: Mutex<Option<Popup>>,
 	cursor: Mutex<CursorType>,
 	custom_cursor: Mutex<Option<CustomCursor>>,
 	title: Mutex<String>,
 	tooltip: Mutex<String>,
-	selection: Mutex<String>,
 	menu: Mutex<Option<Menu>>,
 	document: Mutex<String>,
 	pending: Mutex<Option<String>>,
@@ -437,9 +438,6 @@ wrap_render_handler! {
 			info.available_rect = info.rect.clone();
 			1
 		}
-		fn on_text_selection_changed(&self, _browser: Option<&mut Browser>, text: Option<&CefString>, _range: Option<&cef::Range>) {
-			*self.view.selection.lock() = text.map(|t| t.to_string()).unwrap_or_default();
-		}
 		fn on_popup_show(&self, _browser: Option<&mut Browser>, show: i32) {
 			if show == 0 {
 				self.view.popup.lock().take();
@@ -448,7 +446,14 @@ wrap_render_handler! {
 		}
 		fn on_popup_size(&self, _browser: Option<&mut Browser>, rect: Option<&cef::Rect>) {
 			if let Some(r) = rect {
-				self.view.popup.lock().get_or_insert_default().rect = [r.x, r.y, r.width, r.height];
+				let rect = [r.x, r.y, r.width, r.height];
+				let changed = {
+					let mut popup = self.view.popup.lock();
+					let changed = popup.as_ref().is_none_or(|popup| popup.rect != rect);
+					popup.get_or_insert_default().rect = rect;
+					changed
+				};
+				if changed { self.view.host.wake(); }
 			}
 		}
 		#[cfg(target_os = "linux")]
@@ -468,7 +473,6 @@ wrap_render_handler! {
 			sink(Dmabuf { planes, coded: [size.width as u32, size.height as u32],
 				visible: [visible.x as u32, visible.y as u32, visible.width as u32, visible.height as u32],
 				modifier: info.modifier, bgra: info.format == ColorType::BGRA_8888, popup: kind == PaintElementType::POPUP });
-			self.view.host.wake();
 		}
 		#[cfg(windows)]
 		fn on_accelerated_paint(&self, _browser: Option<&mut Browser>, kind: PaintElementType, _dirty: Option<&[cef::Rect]>, info: Option<&AcceleratedPaintInfo>) {
@@ -482,7 +486,6 @@ wrap_render_handler! {
 			sink(Dmabuf { planes, coded: [size.width as u32, size.height as u32],
 				visible: [visible.x as u32, visible.y as u32, visible.width as u32, visible.height as u32],
 				modifier: 0, bgra: info.format == ColorType::BGRA_8888, popup: kind == PaintElementType::POPUP });
-			self.view.host.wake();
 		}
 		#[cfg(target_os = "macos")]
 		fn on_accelerated_paint(&self, _browser: Option<&mut Browser>, kind: PaintElementType, _dirty: Option<&[cef::Rect]>, info: Option<&AcceleratedPaintInfo>) {
@@ -496,7 +499,6 @@ wrap_render_handler! {
 			sink(Dmabuf { planes, coded: [size.width as u32, size.height as u32],
 				visible: [visible.x as u32, visible.y as u32, visible.width as u32, visible.height as u32],
 				modifier: 0, bgra: info.format == ColorType::BGRA_8888, popup: kind == PaintElementType::POPUP });
-			self.view.host.wake();
 		}
 		fn on_paint(&self, _browser: Option<&mut Browser>, kind: PaintElementType, dirty: Option<&[cef::Rect]>, buffer: *const u8, width: i32, height: i32) {
 			if buffer.is_null() || width <= 0 || height <= 0 || width > 8192 || height > 8192 {
@@ -511,7 +513,7 @@ wrap_render_handler! {
 					swizzle(&mut popup.rgba, src);
 					popup.fresh = true;
 				}
-				self.view.host.wake();
+				(self.view.request_paint)();
 				return;
 			}
 			let mut paint = self.view.paint.lock();
@@ -537,7 +539,7 @@ wrap_render_handler! {
 				});
 			}
 			drop(paint);
-			self.view.host.wake();
+			(self.view.request_paint)();
 		}
 	}
 }
@@ -582,22 +584,36 @@ wrap_display_handler! {
 			0
 		}
 		fn on_tooltip(&self, _browser: Option<&mut Browser>, text: Option<&mut CefString>) -> i32 {
-			*self.view.tooltip.lock() = text.map(|t| t.to_string()).unwrap_or_default();
-			self.view.host.wake();
+			let text = text.map(|t| t.to_string()).unwrap_or_default();
+			let changed = {
+				let mut tooltip = self.view.tooltip.lock();
+				if *tooltip == text { false } else { *tooltip = text; true }
+			};
+			if changed { self.view.host.wake(); }
 			1
 		}
 		fn on_cursor_change(&self, _browser: Option<&mut Browser>, _cursor: CursorHandle, kind: CursorType, custom: Option<&CursorInfo>) -> i32 {
-			*self.view.cursor.lock() = kind;
+			let mut changed = {
+				let mut cursor = self.view.cursor.lock();
+				let changed = *cursor != kind;
+				*cursor = kind;
+				changed
+			};
 			if let Some(info) = custom.filter(|i| kind == CursorType::CUSTOM && !i.buffer.is_null() && i.size.width > 0 && i.size.height > 0 && i.size.width <= 256 && i.size.height <= 256) {
 				let size = [info.size.width as usize, info.size.height as usize];
 				let src = unsafe { std::slice::from_raw_parts(info.buffer.cast::<u8>(), size[0] * size[1] * 4) };
 				let mut rgba = vec![0; src.len()];
 				swizzle(&mut rgba, src);
 				let mut slot = self.view.custom_cursor.lock();
-				let serial = slot.as_ref().map_or(0, |c| c.serial + 1);
-				*slot = Some(CustomCursor { size, rgba, hotspot: [info.hotspot.x as f32, info.hotspot.y as f32], scale: info.image_scale_factor.max(0.01), serial });
+				let hotspot = [info.hotspot.x as f32, info.hotspot.y as f32];
+				let scale = info.image_scale_factor.max(0.01);
+				if slot.as_ref().is_none_or(|c| c.size != size || c.hotspot != hotspot || c.scale != scale || c.rgba != rgba) {
+					let serial = slot.as_ref().map_or(0, |c| c.serial + 1);
+					*slot = Some(CustomCursor { size, rgba, hotspot, scale, serial });
+					changed = true;
+				}
 			}
-			self.view.host.wake();
+			if changed { self.view.host.wake(); }
 			1
 		}
 		fn on_title_change(&self, _browser: Option<&mut Browser>, title: Option<&CefString>) {
@@ -1003,7 +1019,7 @@ pub struct WebView {
 }
 
 impl WebView {
-	pub fn new(name: &str, host: Arc<dyn Host>, fps: u32, background: u32, sink: Option<Sink>) -> Result<Self, String> {
+	pub fn new(name: &str, host: Arc<dyn Host>, fps: u32, background: u32, sink: Option<Sink>, request_paint: Arc<dyn Fn() + Send + Sync>) -> Result<Self, String> {
 		let shared = i32::from(sink.is_some());
 		let view = Arc::new(View {
 			name: name.to_owned(),
@@ -1012,12 +1028,13 @@ impl WebView {
 			geometry: Mutex::new(Geometry { size: [300, 300], scale: 1.0, ..Default::default() }),
 			requested: Mutex::new(None),
 			paint: Mutex::new(Paint::default()),
-			sink,			popup: Mutex::new(None),
+			sink,
+			request_paint,
+			popup: Mutex::new(None),
 			cursor: Mutex::new(CursorType::POINTER),
 			custom_cursor: Mutex::new(None),
 			title: Mutex::default(),
 			tooltip: Mutex::default(),
-			selection: Mutex::default(),
 			menu: Mutex::new(None),
 			document: Mutex::new(String::new()),
 			pending: Mutex::new(None),
@@ -1104,9 +1121,14 @@ impl WebView {
 		}
 	}
 
-	pub fn take_paint(&self, mut f: impl FnMut(&Paint, [usize; 4])) {
+	pub fn paint_ready(&self, size: [usize; 2]) -> bool {
+		let paint = self.view.paint.lock();
+		paint.size == size && paint.dirty.is_some()
+	}
+
+	pub fn take_paint(&self, size: [usize; 2], f: impl FnOnce(&Paint, [usize; 4])) {
 		let mut paint = self.view.paint.lock();
-		if let Some(dirty) = paint.dirty.take() {
+		if paint.size == size && let Some(dirty) = paint.dirty.take() {
 			f(&paint, dirty);
 		}
 	}
@@ -1257,19 +1279,11 @@ impl WebView {
 		}
 	}
 
-	pub fn paste(&self) {
+	// `text` is nc's clipboard; chromium's own is only the real one where it isn't hosted
+	pub fn paste(&self, text: &str) {
+		clipboard::set_text(text);
 		if let Some(frame) = self.focused_frame() {
 			frame.paste();
-		}
-	}
-
-	pub fn selection(&self) -> String {
-		self.view.selection.lock().clone()
-	}
-
-	pub fn insert_text(&self, text: &str) {
-		if let Some(host) = self.host() {
-			host.ime_commit_text(Some(&text.into()), None, 0);
 		}
 	}
 

@@ -1,0 +1,21 @@
+diff --git a/cef/libcef/browser/osr/video_consumer_osr.cc b/cef/libcef/browser/osr/video_consumer_osr.cc
+index 46700e350..aff3c6c3b 100644
+--- a/cef/libcef/browser/osr/video_consumer_osr.cc
++++ b/cef/libcef/browser/osr/video_consumer_osr.cc
+@@ -125,11 +125,11 @@ void CefVideoConsumerOSR::OnFrameCaptured(
+     }
+   }
+ 
+-  // If it is GPU Texture OSR.
+-  if (use_shared_texture_) {
+-    CHECK(data->is_gpu_memory_buffer_handle() &&
+-          (info->pixel_format == media::PIXEL_FORMAT_ARGB ||
+-           info->pixel_format == media::PIXEL_FORMAT_ABGR));
++  // If it is GPU Texture OSR. Without GPU compositing the capturer hands out
++  // shared memory frames instead, which take the CPU bitmap path below.
++  if (use_shared_texture_ && data->is_gpu_memory_buffer_handle()) {
++    CHECK(info->pixel_format == media::PIXEL_FORMAT_ARGB ||
++          info->pixel_format == media::PIXEL_FORMAT_ABGR);
+ 
+     // The info->pixel_format will tell if the texture is RGBA or BGRA
+     // On Linux, X11 lacks support for RGBA_8888 so it might be BGRA.

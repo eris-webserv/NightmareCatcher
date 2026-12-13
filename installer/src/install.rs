@@ -43,13 +43,26 @@ pub fn install(bytes: &[u8], root: &Path, shortcut: bool, start_menu: bool, font
             let file = archive.by_index(i)?; let name = file.name().trim_end_matches('/'); byold::relative(name)?;
             if !names.insert(name.to_ascii_lowercase()) { return Err(io::Error::other("duplicate bundle path")); }
             let mode = file.unix_mode().unwrap_or(0) & 0o170000;
-            if !matches!(mode, 0 | 0o100000 | 0o040000) { return Err(io::Error::other("bundle links/special files are not supported")); }
+            if !matches!(mode, 0 | 0o100000 | 0o040000) && !(cfg!(target_os = "macos") && mode == 0o120000) {
+                return Err(io::Error::other("unsupported bundle file type"));
+            }
             if file.size() > 2*1024*1024*1024 { return Err(io::Error::other("bundle file exceeds 2GiB")); }
             total = total.checked_add(file.size()).filter(|v| *v <= 4*1024*1024*1024).ok_or_else(|| io::Error::other("bundle exceeds 4GiB"))?;
         }
         let mut copied = 0u64; let mut buffer = vec![0; 1024*1024];
+        #[cfg(target_os = "macos")]
+        let mut links = Vec::new();
         for i in 0..archive.len() {
             let mut file = archive.by_index(i)?; let path = stage.join(byold::relative(file.name().trim_end_matches('/'))?);
+            #[cfg(target_os = "macos")]
+            if file.unix_mode().unwrap_or(0) & 0o170000 == 0o120000 {
+                if file.size() > 4096 { return Err(io::Error::other("bundle link target exceeds limit")); }
+                let mut target = String::new();
+                file.take(4097).read_to_string(&mut target)?;
+                byold::relative(&target)?;
+                links.push((path, target));
+                continue;
+            }
             if file.is_dir() { fs::create_dir_all(&path)?; continue; }
             fs::create_dir_all(path.parent().unwrap())?;
             let mut output = fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
@@ -64,6 +77,11 @@ pub fn install(bytes: &[u8], root: &Path, shortcut: bool, start_menu: bool, font
                 use std::os::unix::fs::PermissionsExt;
                 fs::set_permissions(&path, fs::Permissions::from_mode(if file.unix_mode().unwrap_or(0) & 0o111 != 0 { 0o755 } else { 0o644 }))?;
             }
+        }
+        #[cfg(target_os = "macos")]
+        for (path, target) in links {
+            fs::create_dir_all(path.parent().unwrap())?;
+            std::os::unix::fs::symlink(target, path)?;
         }
         for entry in [&manifest.hub,&manifest.client] {
             if !stage.join(entry).is_file() { return Err(io::Error::other(format!("bundle entry point missing: {entry}"))); }
@@ -86,10 +104,7 @@ pub fn install(bytes: &[u8], root: &Path, shortcut: bool, start_menu: bool, font
         let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&temporary)?;
         file.write_all(&serde_json::to_vec_pretty(&installed)?)?; file.sync_all()?; drop(file);
         replace(&temporary,&root.join(byold::RECEIPT))?;
-        let launcher = root.join(if cfg!(windows) { "byold.exe" } else { "byold" });
-        let temporary = root.join(format!(".launcher-{nonce}"));
-        fs::copy(installed.hub_path(root),&temporary)?;
-        replace(&temporary,&launcher)?;
+        let launcher = set_launcher(root,&installed,nonce)?;
         if shortcut { progress(0.99,"Creating desktop shortcut"); crate::shortcut::create(&launcher)
             .map_err(|error| io::Error::other(format!("BYOLD was installed, but its desktop shortcut failed: {error}")))?; }
         #[cfg(windows)]
@@ -113,6 +128,30 @@ fn replace(from: &Path, to: &Path) -> io::Result<()> {
     unsafe { MoveFileExW(PCWSTR(a.as_ptr()),PCWSTR(b.as_ptr()),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH) }.map_err(io::Error::other)
 }
 
+fn set_launcher(root: &Path, installed: &Installed, nonce: u128) -> io::Result<PathBuf> {
+    let name = if cfg!(windows) { "byold.exe" } else if cfg!(target_os = "macos") { "BYOLD.app" } else { "byold" };
+    let launcher = root.join(name);
+    let temporary = root.join(format!(".launcher-{nonce}"));
+    let source = installed.hub_path(root);
+    if !source.is_file() { return Err(io::Error::other("version has no BYOLD launcher")); }
+    #[cfg(target_os = "macos")]
+    {
+        let bundle = source.ancestors().nth(3).filter(|path| path.file_name().is_some_and(|name| name == "BYOLD.app"))
+            .ok_or_else(|| io::Error::other("version has no BYOLD.app"))?;
+        if fs::symlink_metadata(&launcher).is_ok_and(|meta| !meta.is_symlink()) {
+            return Err(io::Error::other("refusing to replace an unrelated BYOLD.app"));
+        }
+        std::os::unix::fs::symlink(bundle.strip_prefix(root).map_err(io::Error::other)?,&temporary)?;
+    }
+    #[cfg(not(target_os = "macos"))]
+    fs::copy(source,&temporary)?;
+    if let Err(error) = replace(&temporary,&launcher) {
+        let _ = fs::remove_file(&temporary);
+        return Err(error);
+    }
+    Ok(launcher)
+}
+
 pub fn update(bytes: &[u8], root: &Path, shortcut: bool, start_menu: bool, fonts: Option<&Path>, uninstall_old: bool,
     progress: impl FnMut(f32, &str)) -> io::Result<(Installed,Option<String>)> {
     let previous = Installed::load(root).ok();
@@ -134,6 +173,13 @@ pub fn first_install_notice(root: &Path) -> io::Result<bool> {
 pub fn open_hub(root: &Path) -> io::Result<()> {
     use std::process::{Command,Stdio};
     let hub = Installed::load(root)?.hub_path(root);
+    #[cfg(target_os = "macos")]
+    let mut command = {
+        let mut command = Command::new("open");
+        command.arg(hub.ancestors().nth(3).ok_or_else(|| io::Error::other("missing BYOLD.app"))?);
+        command
+    };
+    #[cfg(not(target_os = "macos"))]
     let mut command = Command::new(hub);
     command.current_dir(root).stdin(Stdio::null());
     if let Some(appdir) = std::env::var_os("APPDIR") {
@@ -163,17 +209,14 @@ pub fn activate_version(root: &Path,directory: &str) -> io::Result<()> {
         return Err(io::Error::other("this version is for a different platform or architecture"));
     }
     let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(io::Error::other)?.as_nanos();
-    let receipt = root.join(format!(".receipt-{nonce}")); let launcher = root.join(format!(".launcher-{nonce}"));
+    let receipt = root.join(format!(".receipt-{nonce}"));
     let result = (|| {
         let mut file = fs::OpenOptions::new().create_new(true).write(true).open(&receipt)?;
         file.write_all(&serde_json::to_vec_pretty(&version)?)?; file.sync_all()?; drop(file);
-        let source = version.hub_path(root);
-        if !source.is_file() { return Err(io::Error::other("version has no BYOLD launcher")); }
-        fs::copy(source,&launcher)?;
-        replace(&launcher,&root.join(if cfg!(windows) { "byold.exe" } else { "byold" }))?;
+        set_launcher(root,&version,nonce)?;
         replace(&receipt,&root.join(byold::RECEIPT))
     })();
-    let _ = fs::remove_file(receipt); let _ = fs::remove_file(launcher);
+    let _ = fs::remove_file(receipt);
     result
 }
 

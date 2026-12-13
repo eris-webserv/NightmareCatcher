@@ -9,7 +9,7 @@
 // implementations. See the translator.README.txt file in the tools directory
 // for more information.
 //
-// $hash=d86eb2c797b4095f831a0a6ee5d8041f67d32bac$
+// $hash=8c3041829df459e637a2a5e029eabf1c204e26d1$
 //
 
 #include "include/capi/cef_app_capi.h"
@@ -328,7 +328,7 @@ NO_SANITIZE("cfi-icall") CEF_GLOBAL bool CefIsRTL() {
   return _retval?true:false;
 }
 
-#if CEF_API_ADDED(CEF_NEXT)
+#if CEF_API_ADDED(15800)
 NO_SANITIZE("cfi-icall") CEF_GLOBAL int CefWindowsKeyCodeFromDomCodeAndKey(uint32_t dom_code, uint32_t dom_key) {
   // AUTO-GENERATED CONTENT - DELETE THIS COMMENT BEFORE MODIFYING
 
@@ -340,10 +340,10 @@ NO_SANITIZE("cfi-icall") CEF_GLOBAL int CefWindowsKeyCodeFromDomCodeAndKey(uint3
   // Return type: simple
   return _retval;
 }
-#endif  // CEF_API_ADDED(CEF_NEXT)
+#endif  // CEF_API_ADDED(15800)
 
 #if defined(OS_WIN)
-#if CEF_API_ADDED(CEF_NEXT)
+#if CEF_API_ADDED(15800)
 NO_SANITIZE("cfi-icall") CEF_GLOBAL bool CefKeyboardInputEventFromWindowsMessage(uint32_t message, uint64_t wparam, int64_t lparam, CefKeyboardInputEvent& event) {
   // AUTO-GENERATED CONTENT - DELETE THIS COMMENT BEFORE MODIFYING
 
@@ -357,11 +357,11 @@ NO_SANITIZE("cfi-icall") CEF_GLOBAL bool CefKeyboardInputEventFromWindowsMessage
   // Return type: bool
   return _retval?true:false;
 }
-#endif  // CEF_API_ADDED(CEF_NEXT)
+#endif  // CEF_API_ADDED(15800)
 #endif  // defined(OS_WIN)
 
 #if defined(OS_WIN)
-#if CEF_API_ADDED(CEF_NEXT)
+#if CEF_API_ADDED(15800)
 NO_SANITIZE("cfi-icall") CEF_GLOBAL bool CefKeyboardInputEventFromWindowsMessageEx(uint32_t message, uint64_t wparam, int64_t lparam, const std::vector<int>& keyboard_state, uint64_t keyboard_layout, int64_t timestamp, CefKeyboardInputEvent& event) {
   // AUTO-GENERATED CONTENT - DELETE THIS COMMENT BEFORE MODIFYING
 
@@ -397,11 +397,11 @@ NO_SANITIZE("cfi-icall") CEF_GLOBAL bool CefKeyboardInputEventFromWindowsMessage
   // Return type: bool
   return _retval?true:false;
 }
-#endif  // CEF_API_ADDED(CEF_NEXT)
+#endif  // CEF_API_ADDED(15800)
 #endif  // defined(OS_WIN)
 
 #if defined(OS_MAC)
-#if CEF_API_ADDED(CEF_NEXT)
+#if CEF_API_ADDED(15800)
 NO_SANITIZE("cfi-icall") CEF_GLOBAL bool CefKeyboardInputEventFromMacEvent(CefEventHandle native_event, CefKeyboardInputEvent& event) {
   // AUTO-GENERATED CONTENT - DELETE THIS COMMENT BEFORE MODIFYING
 
@@ -413,11 +413,11 @@ NO_SANITIZE("cfi-icall") CEF_GLOBAL bool CefKeyboardInputEventFromMacEvent(CefEv
   // Return type: bool
   return _retval?true:false;
 }
-#endif  // CEF_API_ADDED(CEF_NEXT)
+#endif  // CEF_API_ADDED(15800)
 #endif  // defined(OS_MAC)
 
 #if defined(OS_MAC)
-#if CEF_API_ADDED(CEF_NEXT)
+#if CEF_API_ADDED(15800)
 NO_SANITIZE("cfi-icall") CEF_GLOBAL bool CefKeyboardInputEventFromMacEventEx(CefEventHandle native_event, const CefString& input_source_id, int keyboard_type, CefKeyboardInputEvent& event) {
   // AUTO-GENERATED CONTENT - DELETE THIS COMMENT BEFORE MODIFYING
 
@@ -433,11 +433,11 @@ NO_SANITIZE("cfi-icall") CEF_GLOBAL bool CefKeyboardInputEventFromMacEventEx(Cef
   // Return type: bool
   return _retval?true:false;
 }
-#endif  // CEF_API_ADDED(CEF_NEXT)
+#endif  // CEF_API_ADDED(15800)
 #endif  // defined(OS_MAC)
 
 #if defined(OS_LINUX)
-#if CEF_API_ADDED(CEF_NEXT)
+#if CEF_API_ADDED(15800)
 NO_SANITIZE("cfi-icall") CEF_GLOBAL uint32_t CefNonPrintableDomKeyFromXKeysym(uint32_t keysym) {
   // AUTO-GENERATED CONTENT - DELETE THIS COMMENT BEFORE MODIFYING
 
@@ -448,7 +448,7 @@ NO_SANITIZE("cfi-icall") CEF_GLOBAL uint32_t CefNonPrintableDomKeyFromXKeysym(ui
   // Return type: simple
   return _retval;
 }
-#endif  // CEF_API_ADDED(CEF_NEXT)
+#endif  // CEF_API_ADDED(15800)
 #endif  // defined(OS_LINUX)
 
 NO_SANITIZE("cfi-icall") CEF_GLOBAL bool CefAddCrossOriginWhitelistEntry(const CefString& source_origin, const CefString& target_protocol, const CefString& target_domain, bool allow_target_subdomains) {
@@ -1018,7 +1018,7 @@ NO_SANITIZE("cfi-icall") CEF_GLOBAL bool CefIsFeatureEnabledForTests(const CefSt
   return _retval?true:false;
 }
 
-#if CEF_API_ADDED(CEF_NEXT)
+#if CEF_API_ADDED(15800)
 NO_SANITIZE("cfi-icall") CEF_GLOBAL void CefCaptureBrowserWindowForTests(CefRefPtr<CefBrowser> browser, bool native, CefRefPtr<CefCaptureBrowserWindowCallback> callback) {
   // AUTO-GENERATED CONTENT - DELETE THIS COMMENT BEFORE MODIFYING
 
@@ -1035,9 +1035,9 @@ NO_SANITIZE("cfi-icall") CEF_GLOBAL void CefCaptureBrowserWindowForTests(CefRefP
       native,
       CefCaptureBrowserWindowCallbackCppToC_Wrap(callback));
 }
-#endif  // CEF_API_ADDED(CEF_NEXT)
+#endif  // CEF_API_ADDED(15800)
 
-#if CEF_API_ADDED(CEF_NEXT)
+#if CEF_API_ADDED(15800)
 NO_SANITIZE("cfi-icall") CEF_GLOBAL bool CefSendMouseClickForTesting(CefRefPtr<CefWindow> owner, int target_id, bool is_menu, uint32_t modifiers) {
   // AUTO-GENERATED CONTENT - DELETE THIS COMMENT BEFORE MODIFYING
 
@@ -1057,7 +1057,7 @@ NO_SANITIZE("cfi-icall") CEF_GLOBAL bool CefSendMouseClickForTesting(CefRefPtr<C
   // Return type: bool
   return _retval?true:false;
 }
-#endif  // CEF_API_ADDED(CEF_NEXT)
+#endif  // CEF_API_ADDED(15800)
 
 #if CEF_API_ADDED(CEF_EXPERIMENTAL)
 NO_SANITIZE("cfi-icall") CEF_GLOBAL int CefGetChromeBrowserOwnedWidgetCountForTests(CefRefPtr<CefBrowser> browser) {

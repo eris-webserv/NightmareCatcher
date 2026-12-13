@@ -9,14 +9,14 @@
 // implementations. See the translator.README.txt file in the tools directory
 // for more information.
 //
-// $hash=0479e8598ff66f06f12cdbf04acc51d1505ede38$
+// $hash=079ceea7209537513eeb1fb98e7d9378f2444253$
 //
 
 #include "libcef_dll/cpptoc/test/capture_browser_window_callback_cpptoc.h"
 #include "libcef_dll/ctocpp/image_ctocpp.h"
 #include "libcef_dll/shutdown_checker.h"
 
-#if CEF_API_ADDED(CEF_NEXT)
+#if CEF_API_ADDED(15800)
 
 namespace {
 
@@ -73,4 +73,4 @@ CefWrapperType CefCppToCRefCounted<
     cef_capture_browser_window_callback_t>::kWrapperType =
     WT_CAPTURE_BROWSER_WINDOW_CALLBACK;
 
-#endif // CEF_API_ADDED(CEF_NEXT)
+#endif // CEF_API_ADDED(15800)

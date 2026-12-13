@@ -561,8 +561,7 @@ impl Walk<'_, '_> {
 		))
 	}
 
-	pub(super) fn mask_swap(&mut self, s: usize, p: &Alpha, ctx: &mut Ctx) -> Option<Applied> {
-		let mask = self.image_of(&p.mask, "alpha")?;
+	pub(super) fn mask_swap(&mut self, s: usize, p: &Alpha, ctx: &mut Ctx, mask: super::Found) -> Option<Applied> {
 		let Some(bx) = ctx.bx.or(self.surfs[s].area) else {
 			return Some(Applied { s, bx: ctx.bx });
 		};

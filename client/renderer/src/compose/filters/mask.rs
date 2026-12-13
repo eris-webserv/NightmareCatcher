@@ -1,4 +1,4 @@
-use super::{Applied, Aux, Ctx, Walk, js_round, params};
+use super::{Applied, Aux, Ctx, Found, Walk, js_round, params};
 use crate::{filterargs::Alpha, gpu::passes::Shader};
 
 const MASK_INVERSE: u16 = 1;
@@ -6,10 +6,20 @@ pub(super) const MASK_SWAP: u16 = 2;
 
 impl Walk<'_, '_> {
 	pub(super) fn alpha(&mut self, s: usize, p: &Alpha, ctx: &mut Ctx) -> Option<Applied> {
+		let mask = match self.image_of(&p.mask, "alpha").filter(|m| m.rect[2] > 0.0 && m.rect[3] > 0.0) {
+			Some(mask) => mask,
+			None if p.flags & MASK_SWAP != 0 => {
+				let t = self.surface([0.0; 4]);
+				self.surfs[t].bounds = self.surfs[s].bounds;
+				self.surfs[t].whole = self.surfs[s].whole;
+				return Some(Applied { s: t, bx: ctx.bx });
+			}
+			None if p.flags & MASK_INVERSE != 0 => return Some(Applied { s, bx: ctx.bx }),
+			None => Found { aux: Aux::None, rect: [0.0; 4], premultiplied: true },
+		};
 		if p.flags & MASK_SWAP != 0 {
-			return self.mask_swap(s, p, ctx);
+			return self.mask_swap(s, p, ctx, mask);
 		}
-		let mask = self.image_of(&p.mask, "alpha")?;
 		let Some(area) = self.surfs[s].area else {
 			return Some(Applied { s, bx: ctx.bx });
 		};

@@ -1,0 +1,122 @@
+diff -ruN a/cef/BUILD.gn b/cef/BUILD.gn
+--- a/cef/BUILD.gn	2026-12-09 10:45:54.977539593 -0500
++++ b/cef/BUILD.gn	2026-12-09 10:45:54.977941708 -0500
+@@ -634,6 +634,7 @@
+     "libcef/browser/context.cc",
+     "libcef/browser/context.h",
+     "libcef/browser/context_menu_params_impl.cc",
++    "libcef/browser/nc_clipboard.cc",
+     "libcef/browser/context_menu_params_impl.h",
+     "libcef/browser/crashpad_runner.cc",
+     "libcef/browser/crashpad_runner.h",
+@@ -1056,6 +1057,7 @@
+     "//third_party/icu",
+     "//third_party/zlib:minizip",
+     "//ui/base",
++    "//ui/base/clipboard",
+     "//ui/base/ime",
+     "//ui/events",
+     "//ui/events:events_base",
+diff -ruN a/cef/libcef/browser/nc_clipboard.cc b/cef/libcef/browser/nc_clipboard.cc
+--- a/cef/libcef/browser/nc_clipboard.cc	1969-12-31 19:00:00.000000000 -0500
++++ b/cef/libcef/browser/nc_clipboard.cc	2026-12-09 10:45:54.978386692 -0500
+@@ -0,0 +1,85 @@
++// nc: an offscreen browser on wayland never holds keyboard focus, so chromium can
++// neither read nor set the system clipboard. with --nc-host-clipboard chromium keeps
++// an in-memory clipboard instead, and the embedder (which does have focus) mirrors
++// it: it hears about every write, and hands over its own text before a paste.
++
++#include <string>
++
++#include "base/functional/bind.h"
++#include "base/no_destructor.h"
++#include "base/strings/utf_string_conversions.h"
++#include "cef/include/internal/cef_export.h"
++#include "content/public/browser/browser_task_traits.h"
++#include "content/public/browser/browser_thread.h"
++#include "ui/base/clipboard/clipboard.h"
++#include "ui/base/clipboard/clipboard_monitor.h"
++#include "ui/base/clipboard/clipboard_observer.h"
++#include "ui/base/clipboard/scoped_clipboard_writer.h"
++
++namespace {
++
++using Changed = void (*)(const char* text, size_t length, void* context);
++
++class Mirror : public ui::ClipboardObserver {
++ public:
++  void Observe(Changed changed, void* context) {
++    if (!changed_) {
++      ui::ClipboardMonitor::GetInstance()->AddObserver(this);
++    }
++    changed_ = changed;
++    context_ = context;
++  }
++
++  void Push(const std::string& text) {
++    pushed_ = text;
++    ui::ScopedClipboardWriter(ui::ClipboardBuffer::kCopyPaste)
++        .WriteText(base::UTF8ToUTF16(text));
++  }
++
++  void OnClipboardDataChanged() override {
++    ui::Clipboard::GetForCurrentThread()->ReadText(
++        ui::ClipboardBuffer::kCopyPaste, std::nullopt,
++        base::BindOnce(&Mirror::Report, base::Unretained(this)));
++  }
++
++ private:
++  void Report(std::u16string text) {
++    std::string utf8 = base::UTF16ToUTF8(text);
++    // our own push coming back around
++    if (!changed_ || utf8 == pushed_) {
++      return;
++    }
++    pushed_.clear();
++    changed_(utf8.data(), utf8.size(), context_);
++  }
++
++  Changed changed_ = nullptr;
++  void* context_ = nullptr;
++  std::string pushed_;
++};
++
++Mirror& mirror() {
++  static base::NoDestructor<Mirror> mirror;
++  return *mirror;
++}
++
++}  // namespace
++
++// both hop to the UI thread, so a push lands before a paste requested after it
++extern "C" CEF_EXPORT void cef_nc_clipboard_observe(Changed changed,
++                                                     void* context) {
++  content::GetUIThreadTaskRunner({})->PostTask(
++      FROM_HERE, base::BindOnce(
++                     [](Changed changed, void* context) {
++                       mirror().Observe(changed, context);
++                     },
++                     changed, context));
++}
++
++extern "C" CEF_EXPORT void cef_nc_clipboard_set_text(const char* text,
++                                                      size_t length) {
++  content::GetUIThreadTaskRunner({})->PostTask(
++      FROM_HERE,
++      base::BindOnce([](std::string text) { mirror().Push(text); },
++                     std::string(text, length)));
++}
+diff -ruN a/ui/base/clipboard/clipboard_factory_ozone.cc b/ui/base/clipboard/clipboard_factory_ozone.cc
+--- a/ui/base/clipboard/clipboard_factory_ozone.cc	2026-12-09 10:45:54.979096973 -0500
++++ b/ui/base/clipboard/clipboard_factory_ozone.cc	2026-12-09 10:45:55.001351767 -0500
+@@ -30,6 +30,10 @@
+   }
+   return clipboard;
+ #else
++  // nc: the embedder owns the system clipboard (see cef/libcef/browser/nc_clipboard.cc)
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("nc-host-clipboard")) {
++    return new ClipboardNonBacked;
++  }
+   // On Linux Desktop, Ozone's Clipboard impl is always used.
+   if (OzonePlatform::GetInstance()->GetPlatformClipboard()) {
+     return new ClipboardOzone;

@@ -9,7 +9,7 @@
 // implementations. See the translator.README.txt file in the tools directory
 // for more information.
 //
-// $hash=734cf5f5069f8bf4a32fce2026e721b70d60c6a5$
+// $hash=3c86feafba620739e5c0d77502f74dd4984c64c7$
 //
 
 #ifndef CEF_LIBCEF_DLL_CPPTOC_INPUT_HANDLER_CPPTOC_H_
@@ -24,7 +24,7 @@
 #include "include/cef_input_handler.h"
 #include "libcef_dll/cpptoc/cpptoc_ref_counted.h"
 
-#if CEF_API_ADDED(CEF_NEXT)
+#if CEF_API_ADDED(15800)
 
 // Wrap a C++ class with a C structure.
 // This class may be instantiated and accessed wrapper-side only.
@@ -39,6 +39,6 @@ public:
 constexpr auto CefInputHandlerCppToC_Wrap = CefInputHandlerCppToC::Wrap;
 constexpr auto CefInputHandlerCppToC_Unwrap = CefInputHandlerCppToC::Unwrap;
 
-#endif // CEF_API_ADDED(CEF_NEXT)
+#endif // CEF_API_ADDED(15800)
 
 #endif // CEF_LIBCEF_DLL_CPPTOC_INPUT_HANDLER_CPPTOC_H_

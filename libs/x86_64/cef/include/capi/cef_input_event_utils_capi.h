@@ -33,7 +33,7 @@
 // by hand. See the translator.README.txt file in the tools directory for
 // more information.
 //
-// $hash=61ff829e715adb6b6a41cff5bc333d967541db49$
+// $hash=816ebe2bc127a139474862229229b55d847fe4d4$
 //
 
 #ifndef CEF_INCLUDE_CAPI_CEF_INPUT_EVENT_UTILS_CAPI_H_
@@ -50,7 +50,7 @@
 extern "C" {
 #endif
 
-#if CEF_API_ADDED(CEF_NEXT)
+#if CEF_API_ADDED(15800)
 ///
 /// Returns a Windows-equivalent key code from CEF DOM code/key values, or zero
 /// for invalid or unmappable input. Named keys preserve their logical meaning,
@@ -65,7 +65,7 @@ CEF_EXPORT int cef_windows_key_code_from_dom_code_and_key(uint32_t dom_code,
 #endif
 
 #if defined(OS_WIN)
-#if CEF_API_ADDED(CEF_NEXT)
+#if CEF_API_ADDED(15800)
 ///
 /// Synchronously converts a Windows keyboard message on its receiving thread.
 /// |wparam| and |lparam| contain the SDK WPARAM/LPARAM values. Returns false
@@ -80,7 +80,7 @@ CEF_EXPORT int cef_keyboard_input_event_from_windows_message(
 #endif
 
 #if defined(OS_WIN)
-#if CEF_API_ADDED(CEF_NEXT)
+#if CEF_API_ADDED(15800)
 ///
 /// Explicit-state variant for deterministic tests and replay. |keyboard_state|
 /// contains 256 Windows GetKeyboardState byte values (each integer is 0..255).
@@ -102,7 +102,7 @@ CEF_EXPORT int cef_keyboard_input_event_from_windows_message_ex(
 #endif
 
 #if defined(OS_MAC)
-#if CEF_API_ADDED(CEF_NEXT)
+#if CEF_API_ADDED(15800)
 ///
 /// Synchronously converts the borrowed NSEvent represented by |native_event| on
 /// the AppKit main thread. Supports keydown, keyup, and flags-changed events.
@@ -123,7 +123,7 @@ CEF_EXPORT int cef_keyboard_input_event_from_mac_event(
 #endif
 
 #if defined(OS_MAC)
-#if CEF_API_ADDED(CEF_NEXT)
+#if CEF_API_ADDED(15800)
 ///
 /// Explicit-source variant for deterministic tests and replay. Must be called
 /// on the AppKit main thread, with the same supported event types, text limits,
@@ -141,7 +141,7 @@ CEF_EXPORT int cef_keyboard_input_event_from_mac_event_ex(
 #endif
 
 #if defined(OS_LINUX)
-#if CEF_API_ADDED(CEF_NEXT)
+#if CEF_API_ADDED(15800)
 ///
 /// Returns the named or dead CEF DOM key for an X11/XKB keysym, or
 /// CEF_DOM_KEY_NONE for a printable or unrecognized keysym. The numeric keysym

@@ -33,7 +33,7 @@
 // by hand. See the translator.README.txt file in the tools directory for
 // more information.
 //
-// $hash=83366d6e23ca9d528f1bc252a1c1707b9f2102e2$
+// $hash=de165242dfca697372ff4b40d70c6084050cc6b7$
 //
 
 #ifndef CEF_INCLUDE_CAPI_VIEWS_CEF_TEXTFIELD_DELEGATE_CAPI_H_
@@ -85,14 +85,14 @@ typedef struct _cef_textfield_delegate_t {
       struct _cef_textfield_delegate_t *self,
       struct _cef_textfield_t *textfield);
 
-#if CEF_API_ADDED(CEF_NEXT)
+#if CEF_API_ADDED(15800)
   ///
   /// Called when |textfield| receives a keyboard event. |event| contains the
   /// resolved platform-independent keyboard snapshot. Return true (1) to handle
   /// the event or false (0) to try OnKeyEvent before default handling.
   ///
   /// On macOS, native Views text interpretation may consume a printable keydown
-  /// and deliver CEF_KEYEVENT_CHAR instead. CEF_KEYEVENT_KEYUP can still
+  /// and deliver CEF_KEY_EVENT_CHAR instead. CEF_KEY_EVENT_KEYUP can still
   /// follow, so do not assume that every keyup has a corresponding keydown
   /// callback.
   ///

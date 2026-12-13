@@ -1,0 +1,37 @@
+diff --git a/components/viz/service/frame_sinks/video_capture/frame_sink_video_capturer_impl.cc b/components/viz/service/frame_sinks/video_capture/frame_sink_video_capturer_impl.cc
+--- a/components/viz/service/frame_sinks/video_capture/frame_sink_video_capturer_impl.cc
++++ b/components/viz/service/frame_sinks/video_capture/frame_sink_video_capturer_impl.cc
+@@ -445,6 +445,12 @@ void FrameSinkVideoCapturerImpl::Start(
+   }
+ 
+   buffer_format_preference_ = buffer_format_preference;
++  // Without a context provider there is nothing to back SharedImages with, so
++  // hand out shared memory frames instead.
++  if (!gmb_video_frame_pool_context_provider_ &&
++      pixel_format_ == media::PIXEL_FORMAT_ARGB) {
++    buffer_format_preference_ = mojom::BufferFormatPreference::kDefault;
++  }
+ 
+   TRACE_EVENT_INSTANT("gpu.capture", "Start", "buffer_format_preference",
+                       buffer_format_preference);
+diff --git a/components/viz/service/main/viz_compositor_thread_runner_impl.cc b/components/viz/service/main/viz_compositor_thread_runner_impl.cc
+--- a/components/viz/service/main/viz_compositor_thread_runner_impl.cc
++++ b/components/viz/service/main/viz_compositor_thread_runner_impl.cc
+@@ -249,9 +249,14 @@ void VizCompositorThreadRunnerImpl::CreateFrameSinkManagerOnCompositorThread(
+         std::make_unique<OutputSurfaceProviderImpl>(gpu_service, headless);
+ 
+     // Create video frame pool context provider that will enable the frame sink
+-    // manager to create video frames backed by mappable SharedImages.
+-    gmb_video_frame_pool_context_provider_ =
+-        std::make_unique<GmbVideoFramePoolContextProviderImpl>(gpu_service);
++    // manager to create video frames backed by mappable SharedImages. Software
++    // GL and display compositor fallback modes have no shared context to back
++    // them, so capturers fall back to shared memory there.
++    if (gpu_service->gpu_preferences().gr_context_type !=
++        gpu::GrContextType::kNone) {
++      gmb_video_frame_pool_context_provider_ =
++          std::make_unique<GmbVideoFramePoolContextProviderImpl>(gpu_service);
++    }
+   } else {
+     // Create OutputSurfaceProvider usable for software compositing only.
+     output_surface_provider_ =

@@ -2,12 +2,19 @@ use serde::{Deserialize, Serialize};
 use std::{io, path::{Component, Path, PathBuf}};
 
 pub const RECEIPT: &str = "byold-install.json";
+#[cfg(feature = "nottester")]
+pub const EXPIRES: Option<u64> = Some(byold_build_info::expiry(env!("BYOLD_EXPIRES", "Use installer/build.py --nottester or set BYOLD_EXPIRES")));
+#[cfg(not(feature = "nottester"))]
+pub const EXPIRES: Option<u64> = None;
 
 pub fn build_info() -> byold_build_info::BuildInfo {
-    byold_build_info::BuildInfo::new(env!("CARGO_PKG_VERSION"), byold_build_info::flags!("rc", "rc2", "debug"))
+    let mut info = byold_build_info::BuildInfo::new(env!("CARGO_PKG_VERSION"), byold_build_info::flags!("rc", "rc2", "debug", "nottester"));
+    info.expires = EXPIRES;
+    info
 }
 
 pub fn version() -> String { build_info().to_string() }
+pub use byold_build_info::expiry_date;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -112,4 +119,3 @@ pub fn address(text: &str) -> io::Result<String> {
     if host.is_empty() || port.parse::<u16>().ok().is_none_or(|port| port == 0) { return Err(io::Error::other("invalid host or port")); }
     Ok(text.into())
 }
-

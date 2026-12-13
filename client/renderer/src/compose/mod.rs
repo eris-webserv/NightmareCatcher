@@ -3,7 +3,7 @@ mod lanes;
 mod picking;
 mod schedule;
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{borrow::Cow, collections::BTreeMap, sync::Arc};
 
 use crate::{
 	drawlist::{AF_PIXEL_SCALE, DrawList, Entry},
@@ -327,12 +327,12 @@ struct ResolvedCell<'a> {
 	index: usize,
 }
 
-struct Cell {
+struct Cell<'a> {
 	layer: u32,
 	rect: [f32; 4],
 	w: f32,
 	h: f32,
-	sheet: Arc<Sheet>,
+	sheet: &'a Arc<Sheet>,
 	state: usize,
 	index: usize,
 }
@@ -403,8 +403,8 @@ impl Pick {
 	}
 }
 
-enum CellResult {
-	Ready(Cell),
+enum CellResult<'a> {
+	Ready(Cell<'a>),
 	Waiting,
 	Failed,
 }
@@ -430,7 +430,7 @@ struct Walk<'a, 'b> {
 	notes: BTreeMap<String, usize>,
 	moved: [f32; 2],
 	required: Option<Box4>,
-	uses: FastMap<Arc<str>, usize>,
+	uses: FastMap<Cow<'a, str>, usize>,
 	left: FastMap<Arc<str>, usize>,
 	slates: FastMap<Arc<str>, Option<Slate>>,
 	fx_used: Vec<Arc<str>>,
@@ -599,7 +599,7 @@ impl<'a> Walk<'a, '_> {
 		Some(cell)
 	}
 
-	fn cell(&mut self, e: &Entry, entry: Option<usize>) -> CellResult {
+	fn cell(&mut self, e: &Entry, entry: Option<usize>) -> CellResult<'a> {
 		let Some(icon) = e.icon else {
 			return CellResult::Failed;
 		};
@@ -619,7 +619,7 @@ impl<'a> Walk<'a, '_> {
 				rect,
 				w: sheet.width as f32,
 				h: sheet.height as f32,
-				sheet: sheet.clone(),
+				sheet,
 				state,
 				index,
 			}),
@@ -868,7 +868,7 @@ impl<'a> Walk<'a, '_> {
 		let white = |c: Option<[f32; 4]>| c.is_none_or(|c| c == [1.0; 4]);
 		(dst != self.root
 			&& pm.pm
-			&& self.uses.get(rs) == Some(&1)
+			&& self.uses.get(rs.as_ref()) == Some(&1)
 			&& !self.slates.contains_key(rs)
 			&& pm.filters.is_empty()
 			&& pm.matrix.is_none()
@@ -1452,7 +1452,7 @@ impl<'a> Walk<'a, '_> {
 			.left
 			.get(name)
 			.copied()
-			.unwrap_or_else(|| self.uses.get(name).copied().unwrap_or(0));
+			.unwrap_or_else(|| self.uses.get(name.as_ref()).copied().unwrap_or(0));
 		let left = left.saturating_sub(1);
 		self.left.insert(name.clone(), left);
 		if left == 0 {
@@ -1476,8 +1476,8 @@ struct Mode {
 	tint: Option<[f32; 4]>,
 }
 
-fn count_uses(list: &DrawList) -> FastMap<Arc<str>, usize> {
-	let mut uses: FastMap<Arc<str>, usize> = FastMap::default();
+fn count_uses(list: &DrawList) -> FastMap<Cow<'_, str>, usize> {
+	let mut uses = FastMap::default();
 	let mut seen = vec![false; list.arena.len()];
 	let mut pending: Vec<usize> = list
 		.top
@@ -1491,17 +1491,16 @@ fn count_uses(list: &DrawList) -> FastMap<Arc<str>, usize> {
 		}
 		let e = &list.arena[index];
 		if let Some(rs) = &e.rs {
-			*uses.entry(rs.clone()).or_default() += 1;
+			*uses.entry(Cow::Borrowed(rs.as_ref())).or_default() += 1;
 		}
 		if e.pm
 			&& let Some(rt) = &e.rt
 			&& !rt.starts_with('*')
 		{
-			*uses.entry(rt.clone()).or_default() += 1;
+			*uses.entry(Cow::Borrowed(rt.as_ref())).or_default() += 1;
 		}
 		for filter in e.filters.iter().filter(|f| !f.render_source.is_empty()) {
-			let name: Arc<str> = String::from_utf8_lossy(&filter.render_source).into();
-			*uses.entry(name).or_default() += 1;
+			*uses.entry(String::from_utf8_lossy(&filter.render_source)).or_default() += 1;
 		}
 		pending.extend(&e.kids);
 		pending.extend(&e.group);

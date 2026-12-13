@@ -33,7 +33,7 @@
 // by hand. See the translator.README.txt file in the tools directory for
 // more information.
 //
-// $hash=719b3441a48254e7fabe8c9c01bbb703473fbeea$
+// $hash=8595ba39dddae6d9d8a8c32f9c452d90e0a19a06$
 //
 
 #ifndef CEF_INCLUDE_CAPI_CEF_CLIENT_CAPI_H_
@@ -212,7 +212,7 @@ typedef struct _cef_client_t {
       struct _cef_frame_t *frame, cef_process_id_t source_process,
       struct _cef_process_message_t *message);
 
-#if CEF_API_ADDED(CEF_NEXT)
+#if CEF_API_ADDED(15800)
   ///
   /// Return the unified input handler. Its keyboard callbacks run before
   /// cef_keyboard_handler_t callbacks, which are called when the unified

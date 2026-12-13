@@ -36,10 +36,10 @@ pub struct App {
 	guest: bool,
 	notes: mpsc::Receiver<Note>,
 	ctx: egui::Context,
+	request_paint: Arc<dyn Fn() + Send + Sync>,
 	srgb: bool,
 	device: Option<crate::map::Device>,
 	state: Option<eframe::egui_wgpu::RenderState>,
-	pacer: crate::pacing::Pacer,
 	title: String,
 	icon: WindowIcon,
 	#[cfg(feature = "tracy")]
@@ -48,20 +48,29 @@ pub struct App {
 
 impl App {
 	pub fn new(
-		cc: &eframe::CreationContext,
+		ctx: egui::Context,
+		state: Option<eframe::egui_wgpu::RenderState>,
+		request_paint: Arc<dyn Fn() + Send + Sync>,
 		settings: Settings,
 		address: Option<SocketAddr>,
 		credentials: Option<Credentials>,
 	) -> Self {
-		ui::fonts(&cc.egui_ctx);
+		ui::fonts(&ctx);
+		nc_webview::clipboard::mirror({
+			let ctx = ctx.clone();
+			move |text| {
+				ctx.copy_text(text);
+				ctx.request_repaint();
+			}
+		});
 		// egui eats ctrl+q (quit) and ctrl+plus/minus (zoom) by default; those belong to macros and pages
-		cc.egui_ctx.options_mut(|o| {
+		ctx.options_mut(|o| {
 			o.quit_shortcuts.clear();
 			o.zoom_with_keyboard = false;
 		});
-		ui::style(&cc.egui_ctx, &settings);
-		let srgb = cc.wgpu_render_state.as_ref().is_some_and(|state| state.target_format.is_srgb());
-		let device = cc.wgpu_render_state.as_ref().map(crate::map::install);
+		ui::style(&ctx, &settings);
+		let srgb = state.as_ref().is_some_and(|state| state.target_format.is_srgb());
+		let device = state.as_ref().map(crate::map::install);
 		let (_, notes) = mpsc::channel();
 		let mut windows = Windows::default();
 		windows.boot = (settings.backend, settings.vsync);
@@ -79,11 +88,11 @@ impl App {
 			retry: None,
 			guest: false,
 			notes,
-			ctx: cc.egui_ctx.clone(),
+			ctx,
+			request_paint,
 			srgb,
 			device,
-			state: cc.wgpu_render_state.clone(),
-			pacer: Default::default(),
+			state,
 			title: "NightmareCatcher".to_owned(),
 			icon: WindowIcon::default(),
 			#[cfg(feature = "tracy")]
@@ -137,7 +146,7 @@ impl App {
 		let map = crate::map::start(to_world.clone(), self.ctx.clone(), self.srgb, self.device.clone());
 		let pages = game::pages(session.sender(), to_world, address.to_string(), self.ctx.clone(), storage);
 		game::start(pages.clone(), inbox, Resources::new(cache, self.settings.full_preload), map.feed.clone());
-		self.screen = Some(Screen::new(pages, self.settings.webview_fps, map, self.state.clone().filter(|_| self.settings.compositing == crate::settings::Compositing::Dmabuf), self.ctx.clone()));
+		self.screen = Some(Screen::new(pages, self.settings.webview_fps, map, self.state.clone().filter(|_| self.settings.compositing == crate::settings::Compositing::Dmabuf), self.ctx.clone(), self.request_paint.clone()));
 		self.session = Some(session);
 	}
 
@@ -157,7 +166,7 @@ impl App {
 	}
 
 	// the OS window wears the skin's title and icon like stock does, and ours when there's no skin
-	fn dress_window(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+	fn dress_window(&mut self, ctx: &egui::Context, window: &winit::window::Window) {
 		let (title, icon) = self.screen.as_ref().and_then(|s| {
 			let skin = s.pages.skin.lock();
 			let main = skin.default_window()?;
@@ -172,8 +181,8 @@ impl App {
 		}
 		let png = icon.as_ref().zip(self.screen.as_ref()).and_then(|(name, s)| s.pages.assets.lock().get(name).cloned());
 		match (icon, png) {
-			(Some(name), Some(png)) => self.icon.show(ctx, frame, &name, &png),
-			_ => self.icon.show(ctx, frame, "", window_icon::DEFAULT),
+			(Some(name), Some(png)) => self.icon.show(ctx, window, &name, &png),
+			_ => self.icon.show(ctx, window, "", window_icon::DEFAULT),
 		}
 	}
 
@@ -304,36 +313,29 @@ impl App {
 			}
 		});
 	}
-}
-
-impl eframe::App for App {
-	fn raw_input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
-		if input.viewport_id != egui::ViewportId::ROOT { return; }
-		nc_tracy::zone!("App::raw input");
-		let started = Instant::now();
-		let fresh = self.screen.as_ref().filter(|_| !self.windows.boot.1).map(|s| &*s.map.fresh);
-		self.pacer.wait(self.settings.fps_cap, fresh);
-		if let Some(screen) = &mut self.screen { screen.map.order(); }
-		if let Some(time) = &mut input.time { *time += started.elapsed().as_secs_f64(); }
-	}
-
-	// eframe still calls this while minimized, and the webview copy waits on a flush
-	fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
+	pub fn prepare_paint(&mut self, visible: bool) -> bool {
+		nc_tracy::zone!("Browser paint preparation");
+		let changed = visible && self.joined && self.screen.as_mut().is_some_and(|screen| screen.prepare_paint(&self.ctx));
 		if let Some(device) = &self.device { device.flush(); }
+		changed
 	}
 
-	fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+	pub fn ui(&mut self, ui: &mut egui::Ui, window: &winit::window::Window) {
 		#[cfg(feature = "tracy")]
 		self.frame_capture.begin(ui.ctx());
 		nc_tracy::zone!("App::ui");
+		let started = Instant::now();
+		nc_tracy::plot!("UI pass interval ms", ui.input(|i| i.unstable_dt) * 1000.0);
 		self.drain();
-		self.dress_window(ui.ctx(), frame);
+		if let Some(screen) = &mut self.screen { screen.map.begin_layout(); }
+		self.dress_window(ui.ctx(), window);
 		if let Some(to) = self.screen.as_ref().and_then(|s| s.pages.redirect.lock().take()) {
 			self.address = to;
 			self.connect(self.guest);
 		}
 		ui::top_bar(self, ui);
 		ui::status_bar(self, ui);
+		if let Some(screen) = &mut self.screen { screen.show_fps = self.settings.show_fps; }
 		egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| match &mut self.screen {
 			Some(screen) if self.joined => screen.show(ui),
 			_ => self.pre_join(ui),
@@ -343,10 +345,8 @@ impl eframe::App for App {
 		if let Some(screen) = &mut self.screen {
 			screen.debug_port = self.settings.devtools_port();
 			screen.fit = self.settings.fit_viewport;
-			screen.show_fps = self.settings.show_fps;
 			screen.webview_bar = self.settings.webview_bar;
 			screen.animation = self.settings.animation;
-			screen.map.cap = self.settings.fps_cap;
 			screen.set_fps(self.settings.webview_fps);
 			screen.debugger(ui.ctx());
 		}
@@ -356,5 +356,6 @@ impl eframe::App for App {
 		#[cfg(feature = "tracy")]
 		self.frame_capture.request(ui.ctx());
 		if let Some(device) = &self.device { device.flush(); }
+		if let Some(screen) = &mut self.screen { screen.map.ui_work = started.elapsed(); }
 	}
 }

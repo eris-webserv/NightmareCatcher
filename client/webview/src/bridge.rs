@@ -72,6 +72,9 @@ wrap_app! {
 			let Some(command_line) = command_line else { return };
 			command_line.append_switch(Some(&"disable-extensions".into()));
 			command_line.append_switch(Some(&"disable-ipc-flooding-protection".into()));
+			if crate::clipboard::hosted() {
+				command_line.append_switch(Some(&"nc-host-clipboard".into()));
+			}
 			// ad-hoc signed builds would ask for "Chromium Safe Storage" keychain access on every rebuild
 			#[cfg(target_os = "macos")]
 			command_line.append_switch(Some(&"use-mock-keychain".into()));

@@ -1,0 +1,10 @@
+--- a/cef/BUILD.gn
++++ b/cef/BUILD.gn
+@@ -1847,6 +1847,7 @@ if (is_mac) {
+       }
+       if (!use_v8_context_snapshot || include_both_v8_snapshots) {
+         sources += [ "$root_out_dir/snapshot_blob.bin" ]
++        public_deps += [ "//v8:run_mksnapshot_default" ]
+       }
+     }
+ 

@@ -14,18 +14,34 @@ struct Bookmark { url: String, title: String, game: String, #[serde(default)] wo
 
 #[derive(serde::Deserialize,serde::Serialize)]
 #[serde(default)]
-struct Preferences { show_empty: bool, refresh_seconds: u32, bookmarks: Vec<Bookmark>, last: Option<Bookmark>, disable_nag_skip_voice_lines: bool }
+struct Preferences {
+    show_empty: bool, refresh_seconds: u32, bookmarks: Vec<Bookmark>, last: Option<Bookmark>,
+    #[cfg(not(feature = "nottester"))]
+    disable_nag_skip_voice_lines: bool,
+}
 impl Default for Preferences {
-    fn default() -> Self { Self { show_empty: false,refresh_seconds: 300,bookmarks: Vec::new(),last: None,disable_nag_skip_voice_lines: false } }
+    fn default() -> Self {
+        Self { show_empty: false,refresh_seconds: 300,bookmarks: Vec::new(),last: None,
+            #[cfg(not(feature = "nottester"))]
+            disable_nag_skip_voice_lines: false,
+        }
+    }
 }
 
 enum Reply { Games(Result<Vec<directory::Game>,String>), Servers(u32,Result<Vec<directory::Server>,String>), Joined(Result<Bookmark,String>), Bookmarked(Result<Bookmark,String>) }
-struct PendingJoin { server: Bookmark, account: launch::Account, since: Instant, code: Vec<egui::Key> }
+struct PendingJoin {
+    server: Bookmark, account: launch::Account, since: Instant,
+    code: Vec<egui::Key>,
+    #[cfg(feature = "nottester")]
+    tried_skip: bool,
+}
 
 struct Hub {
     preferences: Preferences, games: Vec<directory::Game>, servers: Vec<directory::Server>, selected: Option<u32>, search: String,
     server_search: String, show_bookmarks: bool, connect: bool, address: String,
-    add_bookmark: bool, bookmark_name: String, bookmark_url: String, nag_joke: Option<Instant>,
+    add_bookmark: bool, bookmark_name: String, bookmark_url: String, expiry_popup: bool,
+    #[cfg(not(feature = "nottester"))]
+    nag_joke: Option<Instant>,
     send: mpsc::SyncSender<Reply>, receive: mpsc::Receiver<Reply>, loading_games: bool, loading_servers: Option<u32>,
     last_refresh: Option<Instant>, error: Option<String>, settings: bool, accounts: accounts::Accounts, joining: bool, pending_join: Option<PendingJoin>,
 }
@@ -40,7 +56,9 @@ impl Hub {
         let (send,receive) = mpsc::sync_channel(4);
         Self { preferences,games: Vec::new(),servers: Vec::new(),selected: None,search: String::new(),
             server_search: String::new(),show_bookmarks: false,connect: false,address: String::new(),
-            add_bookmark: false,bookmark_name: String::new(),bookmark_url: String::new(),nag_joke: None,send,receive,
+            add_bookmark: false,bookmark_name: String::new(),bookmark_url: String::new(),expiry_popup: false,send,receive,
+            #[cfg(not(feature = "nottester"))]
+            nag_joke: None,
             loading_games: false,loading_servers: None,last_refresh: None,error: None,settings: false,accounts: accounts::Accounts::new(), joining: false, pending_join: None }
     }
     fn save(&mut self) {
@@ -70,7 +88,11 @@ impl Hub {
         self.error = None;
         if !self.accounts.is_member() {
             self.joining = true;
-            self.pending_join = Some(PendingJoin { server, account, since: Instant::now(), code: Vec::new() });
+            self.pending_join = Some(PendingJoin { server, account, since: Instant::now(),
+                code: Vec::new(),
+                #[cfg(feature = "nottester")]
+                tried_skip: false,
+            });
             return;
         }
         self.launch(server, account, ctx);
@@ -84,8 +106,11 @@ impl Hub {
         });
     }
     fn membership_prompt(&mut self, ctx: &egui::Context) {
-        let Some(pending) = &mut self.pending_join else { return };
-        let skip = skip::entered(ctx, &mut pending.code);
+        let Some(pending) = self.pending_join.as_mut() else { return };
+        let entered = skip::entered(ctx, &mut pending.code);
+        #[cfg(feature = "nottester")]
+        { pending.tried_skip |= entered; }
+        let skip = !cfg!(feature = "nottester") && entered;
         let left = Duration::from_secs(20).saturating_sub(pending.since.elapsed());
         let seconds = left.as_secs_f64().ceil() as u64;
         let mut cancel = false;
@@ -100,6 +125,11 @@ impl Hub {
             ui.label("Supporting BYOND by becoming a member will disable this message.");
             ui.add_space(20.0);
             ui.weak(format!("You'll be directed to the game in {seconds} second(s)."));
+            #[cfg(feature = "nottester")]
+            if pending.tried_skip {
+                ui.add_space(8.0);
+                ui.colored_label(Color32::RED, "Unfortunately, only testers get to skip the nag.");
+            }
             ui.add_space(8.0);
             cancel = ui.button("Cancel").clicked();
         });
@@ -107,7 +137,7 @@ impl Hub {
             self.pending_join = None;
             self.joining = false;
         } else if skip || left.is_zero() {
-            // PB-REMOVE: I'm pretty sure Lummox would get mad if I leave this in builds that get outside of testing...
+            #[cfg(not(feature = "nottester"))]
             if skip && !self.preferences.disable_nag_skip_voice_lines { skip::play(); }
             let pending = self.pending_join.take().expect("pending join");
             self.launch(pending.server, pending.account, ctx); // Come on, it's not that expensive.
@@ -167,6 +197,8 @@ impl Hub {
 impl eframe::App for Hub {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        let left = byold::EXPIRES.map(byold_build_info::remaining);
+        if left == Some(0) { return expired(ui); }
         let replies: Vec<_> = self.receive.try_iter().take(4).collect();
         for reply in replies {
             match reply {
@@ -203,6 +235,11 @@ impl eframe::App for Hub {
                     if ui.button("Settings").clicked() { self.settings = true; }
                     self.accounts.menu(ui);
                     if ui.button("Connect").clicked() { self.connect = true; }
+                    if let Some(s) = left {
+                        let time = if s >= 86400 { format!("{}d {}h", s / 86400, s / 3600 % 24) }
+                            else { format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) };
+                        if ui.button(format!("Expires in {time}")).clicked() { self.expiry_popup = true; }
+                    }
                 });
             });
         });
@@ -328,35 +365,68 @@ impl eframe::App for Hub {
         });
         self.connect &= connect;
         if let Some(bookmark) = join { self.join(bookmark,&ctx); }
+        #[cfg(not(feature = "nottester"))]
         let mut save = false;
         egui::Window::new("Settings").open(&mut self.settings).resizable(false).show(&ctx,|ui| {
             ui.add(egui::Slider::new(&mut self.preferences.refresh_seconds,60..=900).text("Refresh interval (seconds)"));
-            let joking = self.nag_joke.filter(|at| at.elapsed() < Duration::from_secs(1));
-            let label = if let Some(at) = joking {
-                ctx.request_repaint_after(Duration::from_secs(1).saturating_sub(at.elapsed()));
-                RichText::new("You're no fun.").color(Color32::RED)
-            } else {
-                RichText::new("Disable nag-skip voice lines")
-            };
-            if ui.checkbox(&mut self.preferences.disable_nag_skip_voice_lines, label).changed() {
-                self.nag_joke = self.preferences.disable_nag_skip_voice_lines.then(Instant::now);
-                save = true;
-                ctx.request_repaint();
+            #[cfg(not(feature = "nottester"))]
+            {
+                let joking = self.nag_joke.filter(|at| at.elapsed() < Duration::from_secs(1));
+                let label = if let Some(at) = joking {
+                    ctx.request_repaint_after(Duration::from_secs(1).saturating_sub(at.elapsed()));
+                    RichText::new("You're no fun.").color(Color32::RED)
+                } else {
+                    RichText::new("Disable nag-skip voice lines")
+                };
+                if ui.checkbox(&mut self.preferences.disable_nag_skip_voice_lines, label).changed() {
+                    self.nag_joke = self.preferences.disable_nag_skip_voice_lines.then(Instant::now);
+                    save = true;
+                    ctx.request_repaint();
+                }
             }
             ui.weak(byold::data_dir().map_or_else(|e| e.to_string(),|path| path.display().to_string()));
         });
+        #[cfg(not(feature = "nottester"))]
         if save { self.save(); }
         self.accounts.ui(&ctx);
         self.bookmark_dialog(&ctx);
         self.membership_prompt(&ctx);
+        if self.expiry_popup {
+            let response = egui::Modal::new(egui::Id::unique("build-expiry")).show(&ctx, |ui| {
+                ui.set_width(430.0);
+                ui.label("As you are using an unfinished and supportless build, to prevent issues this build will cease to function when the time elapsed ends.");
+                ui.add_space(12.0);
+                ui.label("If you want to keep using NC afterwards, either:");
+                ui.label("- Join the tester team\n- Get good and patch out the check yourself (Using an LLM is cheating >:/)\n- Download a new build before the current one expires");
+                ui.add_space(12.0);
+                ui.label("Full releases of the client when ready for public use will not expire.");
+                ui.add_space(12.0);
+                ui.button("OK").clicked()
+            });
+            self.expiry_popup = !(response.inner || response.should_close());
+        }
     }
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) { self.save(); }
+}
+
+fn expired(ui: &mut egui::Ui) {
+    byold_ui::startup_error(ui, byold_build_info::EXPIRED_TITLE, byold_build_info::EXPIRED);
 }
 
 fn main() -> eframe::Result {
     if std::env::args().nth(1).as_deref() == Some("--build-info") {
         byold::build_info().print();
         return Ok(());
+    }
+    if byold::EXPIRES.is_some_and(|at| byold_build_info::remaining(at) == 0) {
+        eprintln!("{}", byold_build_info::EXPIRED);
+        struct Expired;
+        impl eframe::App for Expired {
+            fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) { expired(ui); }
+        }
+        return eframe::run_native(byold_build_info::EXPIRED_TITLE, eframe::NativeOptions {
+            viewport: egui::ViewportBuilder::default().with_inner_size(byold_ui::EXPIRY_WINDOW_SIZE).with_resizable(false), ..Default::default()
+        }, Box::new(|_| Ok(Box::new(Expired))));
     }
     if std::env::args().any(|arg| arg == "--list") {
         match directory::fetch_games() {

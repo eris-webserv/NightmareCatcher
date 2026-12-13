@@ -1,9 +1,17 @@
 {
   "type": "source-built-minimal",
-  "name": "cef_binary_156.0.0-master.3709+g46ff67d+chromium-156.0.8078.0_linux64_minimal",
-  "cef_commit": "46ff67dd15839c07f1c1c919170eb70dc4f353ba",
-  "chromium": "156.0.8078.0",
-  "api_version": 15600,
-  "api_hash_linux": "6dc09eb2834fe5b61d7d8c42bbb8d8c27a2bb1b6",
-  "sysroot": "Ubuntu 22.04, glibc 2.35"
+  "name": "cef_binary_158.0.7+g8900448+chromium-158.0.8127.108_linux64_minimal",
+  "sha1": "33920f9c8cb2e7368da08f0e4a91d6c5fa5e2c83",
+  "sha1_scope": "libcef.so",
+  "cef_commit": "89004482e7003e635a6178275ac8c294c1512103",
+  "chromium": "158.0.8127.108",
+  "api_version": 15800,
+  "api_hash_linux": "8897ebe542a667ae7611766e9f5be0d6d3d4d471",
+  "sysroot": "Ubuntu 22.04, glibc 2.35",
+  "patches": [
+    "libs/cef-nc-clipboard.patch",
+    "libs/cef-nc-skia-flush.patch",
+    "libs/cef-nc-capture-without-gpu.patch",
+    "libs/cef-nc-osr-shmem-fallback.patch"
+  ]
 }

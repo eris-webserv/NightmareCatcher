@@ -6,10 +6,12 @@ use nc_webview::{CursorType, EventFlags, Host, KeyEvent, KeyEventType, MouseButt
 pub struct Browser {
 	pub view: WebView,
 	texture: Option<TextureHandle>,
+	requested_size: [usize; 2],
+	painted_size: [usize; 2],
 	popup: Option<TextureHandle>,
 	gpu: Option<crate::dmabuf::Gpu>,
 	cursor: Option<(TextureHandle, u64, [f32; 2], f32)>,
-	held: std::collections::BTreeMap<i32, i32>,
+	held: HeldKeys,
 	pub revision: u64,
 	opened: bool,
 	buttons: u8,
@@ -18,49 +20,23 @@ pub struct Browser {
 	last: (f64, egui::Pos2, u8, i32),
 	focused: bool,
 	shown: bool,
+	visible: bool,
+	popup_open: bool,
 }
 
 // the release lands wherever focus went (alt-tab), so give the page its keyups first
-fn refocus(view: &WebView, held: &mut std::collections::BTreeMap<i32, i32>, focused: bool) {
-	for (windows_key_code, native_key_code) in std::mem::take(held) {
-		let character = crate::keyboard::native_char(native_key_code);
-		view.key(&KeyEvent { type_: KeyEventType::KEYUP, windows_key_code, native_key_code, character, unmodified_character: character, ..Default::default() });
+type HeldKeys = std::collections::BTreeMap<(i32, i32), KeyEvent>;
+
+fn refocus(view: &WebView, held: &mut HeldKeys, focused: bool) {
+	for (_, mut event) in std::mem::take(held) {
+		event.type_ = KeyEventType::KEYUP;
+		event.modifiers &= EventFlags::EVENTFLAG_IS_KEY_PAD.0 as u32 | EventFlags::EVENTFLAG_NUM_LOCK_ON.0 as u32;
+		view.key(&event);
 	}
 	view.focus(focused);
 }
 
-fn wayland() -> bool {
-	cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_some()
-}
-
-fn paste(view: &WebView, text: &str) {
-	if wayland() {
-		view.insert_text(text);
-	} else {
-		view.paste();
-	}
-}
-
-const MENU_CUT: i32 = 112;
-const MENU_COPY: i32 = 113;
 const MENU_PASTE: i32 = 114;
-
-fn copy(ctx: &egui::Context, view: &WebView, cut: bool) {
-	match (wayland(), cut) {
-		(false, true) => view.cut(),
-		(false, false) => view.copy(),
-		(true, _) => {
-			let text = view.selection();
-			if text.is_empty() {
-				return;
-			}
-			ctx.copy_text(text);
-			if cut {
-				view.cut();
-			}
-		}
-	}
-}
 
 fn icon(cursor: CursorType) -> egui::CursorIcon {
 	use egui::CursorIcon as I;
@@ -104,17 +80,25 @@ fn icon(cursor: CursorType) -> egui::CursorIcon {
 }
 
 fn flags(input: &egui::InputState) -> u32 {
-	let m = input.modifiers;
 	let p = &input.pointer;
-	[
+	key_flags(input.modifiers) | event_flags([
+		(p.button_down(PointerButton::Primary), EventFlags::EVENTFLAG_LEFT_MOUSE_BUTTON),
+		(p.button_down(PointerButton::Secondary), EventFlags::EVENTFLAG_RIGHT_MOUSE_BUTTON),
+		(p.button_down(PointerButton::Middle), EventFlags::EVENTFLAG_MIDDLE_MOUSE_BUTTON),
+	])
+}
+
+fn key_flags(m: egui::Modifiers) -> u32 {
+	event_flags([
 		(m.shift, EventFlags::EVENTFLAG_SHIFT_DOWN),
 		(m.ctrl, EventFlags::EVENTFLAG_CONTROL_DOWN),
 		(m.alt, EventFlags::EVENTFLAG_ALT_DOWN),
 		(m.mac_cmd, EventFlags::EVENTFLAG_COMMAND_DOWN),
-		(p.button_down(PointerButton::Primary), EventFlags::EVENTFLAG_LEFT_MOUSE_BUTTON),
-		(p.button_down(PointerButton::Secondary), EventFlags::EVENTFLAG_RIGHT_MOUSE_BUTTON),
-		(p.button_down(PointerButton::Middle), EventFlags::EVENTFLAG_MIDDLE_MOUSE_BUTTON),
-	]
+	])
+}
+
+fn event_flags<const N: usize>(flags: [(bool, EventFlags); N]) -> u32 {
+	flags
 	.into_iter()
 	.filter(|(on, _)| *on)
 	// cef's flag enums are i32 on windows and u32 on linux
@@ -122,16 +106,17 @@ fn flags(input: &egui::InputState) -> u32 {
 }
 
 impl Browser {
-	pub fn new(name: &str, host: Arc<dyn Host>, fps: u32, background: u32, factory: Option<&crate::dmabuf::Factory>) -> Result<Self, String> {
-		let gpu = factory.filter(|_| cfg!(any(target_os = "linux", windows, target_os = "macos"))).map(crate::dmabuf::Gpu::new);
-		let view = WebView::new(name, host, fps, background, gpu.as_ref().map(crate::dmabuf::Gpu::sink))?;
-		Ok(Self { view, texture: None, popup: None, gpu, cursor: None, held: Default::default(), revision: 0, opened: false, buttons: 0, last_move: None, wheel_remainder: egui::Vec2::ZERO, last: Default::default(), focused: false, shown: false })
+	pub fn new(name: &str, host: Arc<dyn Host>, fps: u32, background: u32, factory: Option<&crate::dmabuf::Factory>, request_paint: Arc<dyn Fn() + Send + Sync>) -> Result<Self, String> {
+		let gpu = factory.filter(|_| cfg!(any(target_os = "linux", windows, target_os = "macos"))).map(|factory| crate::dmabuf::Gpu::new(factory, request_paint.clone()));
+		let view = WebView::new(name, host, fps, background, gpu.as_ref().map(crate::dmabuf::Gpu::sink), request_paint)?;
+		Ok(Self { view, texture: None, requested_size: [0; 2], painted_size: [0; 2], popup: None, gpu, cursor: None, held: Default::default(), revision: 0, opened: false, buttons: 0, last_move: None, wheel_remainder: egui::Vec2::ZERO, last: Default::default(), focused: false, shown: false, visible: false, popup_open: false })
 	}
 
 	// a page hidden or closed while focused never sees the blur, and tgui only lets go of the
 	// keys it relayed to the game on blur
 	pub fn settle(&mut self) {
-		if std::mem::take(&mut self.shown) { return; }
+		self.visible = std::mem::take(&mut self.shown);
+		if self.visible { return; }
 		if self.focused {
 			refocus(&self.view, &mut self.held, false);
 			self.focused = false;
@@ -153,71 +138,118 @@ impl Browser {
 		}
 	}
 
-	pub fn place(&self, ctx: &egui::Context, rect: Rect) {
+	pub fn place(&mut self, ctx: &egui::Context, rect: Rect) {
 		nc_tracy::zone!("Browser::place and tick");
 		let screen = ctx.input(|i| i.viewport().monitor_size.unwrap_or(i.viewport_rect().size()));
+		let size = [rect.width().ceil().max(1.0) as i32, rect.height().ceil().max(1.0) as i32];
+		let scale = ctx.pixels_per_point();
+		self.requested_size = size.map(|n| (n as f32 * scale.max(1.0)).ceil() as usize);
 		self.view.resize(
-			[rect.width().ceil().max(1.0) as i32, rect.height().ceil().max(1.0) as i32],
-			ctx.pixels_per_point(),
+			size,
+			scale,
 			[rect.min.x.round() as i32, rect.min.y.round() as i32],
 			[screen.x.round() as i32, screen.y.round() as i32],
 		);
 		self.view.tick();
 	}
 
-	pub fn show(&mut self, ui: &mut egui::Ui, rect: Rect, id: egui::Id) {
+	pub fn prepare_paint(&mut self, ctx: &egui::Context) -> bool {
+		self.visible && self.update_paint(ctx, false)
+	}
+
+	fn update_paint(&mut self, ctx: &egui::Context, layout: bool) -> bool {
+		let size = self.requested_size;
+		// Cached meshes can only use a replacement texture of the same dimensions.
+		let publish = layout || self.painted_size == size;
+		let cpu_ready = self.view.paint_ready(size);
+		if let Some(gpu) = &mut self.gpu {
+			if !cpu_ready {
+				let ready = gpu.prepare_view(size, publish);
+				if ready {
+					if publish { self.painted_size = size; } else { ctx.request_repaint(); }
+				}
+				return (self.popup_open && gpu.prepare_popup()) || (ready && publish);
+			}
+			if !layout {
+				ctx.request_repaint();
+				return false;
+			}
+			// chromium lost gpu compositing and cef is sending bitmaps now
+			eprintln!("[webview] CEF fell back to CPU frames");
+			self.gpu = None;
+		}
+		let mut changed = false;
+		if cpu_ready && !publish {
+			ctx.request_repaint();
+		} else if cpu_ready {
+			self.view.take_paint(size, |paint, [x0, y0, x1, y1]| {
+				nc_tracy::zone!("Browser::CPU paint upload");
+				let pixels: &[Color32] = bytemuck::cast_slice(&paint.rgba);
+				self.painted_size = size;
+				let Some(texture) = &mut self.texture else {
+					self.texture = Some(ctx.load_texture("webview", egui::ColorImage::new(size, pixels.to_vec()), TextureOptions::LINEAR));
+					changed = true;
+					return;
+				};
+				if texture.size() != paint.size {
+					texture.set(egui::ColorImage::new(paint.size, pixels.to_vec()), TextureOptions::LINEAR);
+					changed = true;
+					return;
+				}
+				let (x1, y1) = (x1.min(paint.size[0]), y1.min(paint.size[1]));
+				if x0 >= x1 || y0 >= y1 {
+					return;
+				}
+				let width = paint.size[0];
+				let mut region = Vec::with_capacity((x1 - x0) * (y1 - y0));
+				for y in y0..y1 {
+					region.extend_from_slice(&pixels[y * width + x0..y * width + x1]);
+				}
+				let image = egui::ColorImage::new([x1 - x0, y1 - y0], region);
+				texture.set_partial([x0, y0], image, TextureOptions::LINEAR);
+				changed = true;
+			});
+		}
+		if let Some(texture) = &mut self.popup {
+			self.view.popup(|popup| {
+				if let Some(popup) = popup && std::mem::take(&mut popup.fresh) {
+					texture.set(egui::ColorImage::new(popup.size, bytemuck::cast_slice(&popup.rgba).to_vec()), TextureOptions::LINEAR);
+					changed = true;
+				}
+			});
+		}
+		changed
+	}
+
+	pub fn show(&mut self, ui: &mut egui::Ui, rect: Rect, id: egui::Id, focus: bool) {
 		nc_tracy::zone!("Browser::show");
 		let ctx = ui.ctx().clone();
 		self.place(&ctx, rect);
-		self.view.take_paint(|paint, [x0, y0, x1, y1]| {
-			nc_tracy::zone!("Browser::CPU paint upload");
-			let (x1, y1) = (x1.min(paint.size[0]), y1.min(paint.size[1]));
-			if x0 >= x1 || y0 >= y1 {
-				return;
-			}
-			if self.texture.as_ref().is_none_or(|t| t.size() != paint.size) {
-				let blank = egui::ColorImage::filled(paint.size, Color32::TRANSPARENT);
-				self.texture = Some(ctx.load_texture("webview", blank, TextureOptions::LINEAR));
-			}
-			let width = paint.size[0];
-			let pixels: &[Color32] = bytemuck::cast_slice(&paint.rgba);
-			let mut region = Vec::with_capacity((x1 - x0) * (y1 - y0));
-			for y in y0..y1 {
-				region.extend_from_slice(&pixels[y * width + x0..y * width + x1]);
-			}
-			let image = egui::ColorImage::new([x1 - x0, y1 - y0], region);
-			if let Some(texture) = &mut self.texture {
-				texture.set_partial([x0, y0], image, TextureOptions::LINEAR);
-			}
-		});
+		self.update_paint(&ctx, true);
+		let blank = |name| ctx.load_texture(name, egui::ColorImage::filled([1, 1], Color32::TRANSPARENT), TextureOptions::LINEAR);
 		let response = ui.interact(rect, id, egui::Sense::click_and_drag());
+		if focus { response.request_focus(); }
 		let uv = Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
-		let page = match &mut self.gpu {
-			Some(gpu) => gpu.view(),
-			None => self.texture.as_ref().map(|t| (t.id(), t.size().map(|v| v as u32))),
-		};
-		if let Some((texture, _)) = page {
-			ui.painter().with_clip_rect(rect).image(texture, rect, uv, Color32::WHITE);
+		let page = self.gpu.as_mut().map(crate::dmabuf::Gpu::view).or_else(|| self.texture.as_ref().map(TextureHandle::id));
+		if let Some(page) = page {
+			let painted_rect = if self.painted_size == self.requested_size { rect } else {
+				let [w, h] = self.painted_size.map(|n| n as f32 / ctx.pixels_per_point().max(1.0));
+				Rect::from_min_size(rect.min, egui::vec2(w, h))
+			};
+			ui.painter().with_clip_rect(rect).image(page, painted_rect, uv, Color32::WHITE);
 		}
-		let gpu = self.gpu.is_some();
 		let at = self.view.popup(|popup| {
 			let popup = popup?;
-			if !gpu && std::mem::take(&mut popup.fresh) {
-				let image = egui::ColorImage::new(popup.size, bytemuck::cast_slice(&popup.rgba).to_vec());
-				match &mut self.popup {
-					Some(texture) => texture.set(image, TextureOptions::LINEAR),
-					None => self.popup = Some(ctx.load_texture("webview-popup", image, TextureOptions::LINEAR)),
-				}
-			}
 			let [x, y, w, h] = popup.rect.map(|v| v as f32);
 			Some(Rect::from_min_size(rect.min + egui::vec2(x, y), egui::vec2(w, h)))
 		});
-		if at.is_none() {
+		self.popup_open = at.is_some();
+		if !self.popup_open {
 			self.popup = None;
 		}
 		let layer = match &mut self.gpu {
 			Some(gpu) => gpu.popup(at.is_some()),
-			None => self.popup.as_ref().map(TextureHandle::id),
+			None => self.popup_open.then(|| self.popup.get_or_insert_with(|| blank("webview-popup")).id()),
 		};
 		let over = at.zip(layer).map(|(at, texture)| {
 			let area = egui::Area::new(id.with("popup")).order(egui::Order::Foreground).fixed_pos(at.min).constrain(false).sense(egui::Sense::CLICK | egui::Sense::DRAG);
@@ -239,7 +271,9 @@ impl Browser {
 			}
 		}
 		self.menu(&ctx, rect, id);
-		self.input(ui, rect, &response, over);
+		if ui.is_enabled() && !ui.is_sizing_pass() {
+			self.input(ui, rect, &response, over);
+		}
 	}
 
 	// css url() cursors: no os cursor can take an image through egui, so draw it like map icon cursors
@@ -268,7 +302,7 @@ impl Browser {
 					let mut pick = None;
 					for item in &menu.items {
 						match item {
-							Some(item) if ui.add_enabled(item.enabled, egui::Button::new(&item.label).frame(false)).clicked() => pick = Some(item.id),
+							Some(item) if ui.add_enabled(item.enabled, egui::Button::new(&item.label).frame_when_inactive(false)).clicked() => pick = Some(item.id),
 							Some(_) => {}
 							None => {
 								ui.separator();
@@ -283,26 +317,14 @@ impl Browser {
 			shown.inner.map(Some).or(away.then_some(None))
 		});
 		let Some(choice) = picked.flatten() else { return };
-		if !wayland() {
+		// a hosted clipboard is only filled at paste time, so egui fetches it and hands it over
+		if choice == Some(MENU_PASTE) && nc_webview::clipboard::hosted() {
+			self.view.pick(None);
+			ctx.memory_mut(|m| m.request_focus(id));
+			ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+			ctx.request_repaint();
+		} else {
 			self.view.pick(choice);
-			return;
-		}
-		match choice {
-			Some(MENU_CUT) => {
-				self.view.pick(None);
-				copy(ctx, &self.view, true);
-			}
-			Some(MENU_COPY) => {
-				self.view.pick(None);
-				copy(ctx, &self.view, false);
-			}
-			Some(MENU_PASTE) => {
-				self.view.pick(None);
-				ctx.memory_mut(|m| m.request_focus(id));
-				ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
-				ctx.request_repaint();
-			}
-			_ => self.view.pick(choice),
 		}
 	}
 
@@ -363,7 +385,7 @@ impl Browser {
 			}
 		}
 		self.shown = true;
-		let focused = response.has_focus() && ui.input(|i| i.focused);
+		let focused = response.has_focus();
 		// a brand new popup can take focus before cef has made its browser, so hold off until there's one to tell
 		if focused != self.focused && view.ready() {
 			refocus(view, &mut self.held, focused);
@@ -376,15 +398,17 @@ impl Browser {
 		ui.memory_mut(|m| m.set_focus_lock_filter(response.id, filter));
 		let (events, mods) = ui.input(|i| (i.events.clone(), flags(i)));
 		let command = ui.input(|i| i.modifiers.command);
+		let mut pads = crate::keyboard::Keypads::get(ui.ctx());
 		for event in events {
 			match event {
 				Event::Text(text) if !command => self.chars(&text, mods),
-				Event::Paste(text) => paste(view, &text),
-				Event::Key { key, physical_key, pressed, modifiers, .. } => {
+				Event::Paste(text) => view.paste(&text),
+				Event::Key { key, physical_key, pressed, mut modifiers, .. } => {
+					let pad = pads.take(key, physical_key, pressed);
 					if modifiers.command && matches!(key, Key::C | Key::X | Key::V) {
 						continue;
 					}
-					if modifiers.command && matches!(key, Key::Plus | Key::Equals | Key::Minus | Key::Num0) {
+					if pad.is_none() && modifiers.command && matches!(key, Key::Plus | Key::Equals | Key::Minus | Key::Num0) {
 						if pressed && view.options() & 8 != 0 {
 							view.zoom(match key {
 								Key::Num0 => 0,
@@ -400,23 +424,39 @@ impl Browser {
 						}
 						continue;
 					}
-					if let Some(code) = crate::keyboard::key_code(key, physical_key) {
-						let kind = if pressed { KeyEventType::RAWKEYDOWN } else { KeyEventType::KEYUP };
-						let native_key_code = crate::keyboard::native_code(physical_key.unwrap_or(key));
-						let character = crate::keyboard::native_char(native_key_code);
-						view.key(&KeyEvent { type_: kind, windows_key_code: code, native_key_code, character, unmodified_character: character, modifiers: mods, ..Default::default() });
-						if pressed {
-							self.held.insert(code, native_key_code);
-						} else {
-							self.held.remove(&code);
+					if let Some(code) = pad.map_or_else(|| crate::keyboard::key_code(key, physical_key), |pad| pad.code(key)) {
+						let native = pad.map_or_else(|| crate::keyboard::native_code(physical_key.unwrap_or(key)), |pad| pad.native());
+						let character = crate::keyboard::event_char(key, native);
+						match key {
+							Key::ControlLeft | Key::ControlRight => modifiers.ctrl = pressed,
+							Key::ShiftLeft | Key::ShiftRight => modifiers.shift = pressed,
+							Key::AltLeft | Key::AltRight => modifiers.alt = pressed,
+							Key::SuperLeft | Key::SuperRight => modifiers.mac_cmd = pressed,
+							_ => {}
 						}
+						let flags = key_flags(modifiers) | event_flags([
+							(pad.is_some(), EventFlags::EVENTFLAG_IS_KEY_PAD),
+							(pad.is_some_and(|pad| pad.digit(key)), EventFlags::EVENTFLAG_NUM_LOCK_ON),
+						]);
+						let mut event = KeyEvent {
+							type_: KeyEventType::RAWKEYDOWN, windows_key_code: code, native_key_code: native,
+							character, unmodified_character: character, modifiers: flags, ..Default::default()
+						};
+						let id = (native, if native == 0 && !cfg!(target_os = "macos") { code } else { 0 });
+						if pressed {
+							self.held.insert(id, event.clone());
+						} else {
+							self.held.remove(&id);
+							event.type_ = KeyEventType::KEYUP;
+						}
+						view.key(&event);
 						if pressed && key == Key::Enter {
 							self.chars("\r", mods);
 						}
 					}
 				}
-				Event::Copy => copy(ui.ctx(), view, false),
-				Event::Cut => copy(ui.ctx(), view, true),
+				Event::Copy => view.copy(),
+				Event::Cut => view.cut(),
 				_ => {}
 			}
 		}

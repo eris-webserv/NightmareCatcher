@@ -18,6 +18,7 @@ pub fn entered(ctx: &egui::Context, keys: &mut Vec<Key>) -> bool {
     })
 }
 
+#[cfg(not(feature = "nottester"))]
 pub fn play() {
     std::thread::spawn(|| {
         let result = (|| -> Result<(), Box<dyn std::error::Error>> {

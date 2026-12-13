@@ -2,11 +2,11 @@ use crate::warning_ui::{self,Icon};
 use eframe::egui::{self,Color32,RichText};
 
 #[derive(Clone,Copy)]
-pub enum Warning { Reference, Debug, Tracy, Fonts }
+pub enum Warning { NotTester(u64), Reference, Debug, Tracy, Fonts }
 
 impl Warning {
     pub fn title(self) -> &'static str {
-        match self { Self::Reference => "Installing a Reference Client", Self::Debug => "Installing a Debug build", Self::Tracy => "Installing a Tracy build", Self::Fonts => "Microsoft Fonts" }
+        match self { Self::NotTester(_) => "Installing a not-tester build", Self::Reference => "Installing a Reference Client", Self::Debug => "Installing a Debug build", Self::Tracy => "Installing a Tracy build", Self::Fonts => "Microsoft Fonts" }
     }
     pub fn body(self, ui: &mut egui::Ui) {
         let mut paragraph = |spans: &[RichText]| {
@@ -18,6 +18,10 @@ impl Warning {
             ui.add_space(4.0);
         };
         match self {
+            Self::NotTester(expires) => {
+                paragraph(&[RichText::new("You assume all liability. Bug reports will not be accepted.")]);
+                paragraph(&[RichText::new(format!("This build will expire and become unopenable on {} (end of day UTC).", byold::expiry_date(expires)))]);
+            }
             Self::Reference => {
                 paragraph(&[RichText::new("The BYOLD reference client is an unfinished, untested, and unapproved build.")]);
                 paragraph(&[
@@ -48,6 +52,6 @@ impl Warning {
             }
         }
     }
-    pub fn icon(self) -> Icon { match self { Self::Reference | Self::Fonts => Icon::Warning, Self::Debug | Self::Tracy => Icon::Debug } }
-    pub fn colors(self) -> [Color32;2] { match self { Self::Reference => warning_ui::BLUE, Self::Debug | Self::Tracy | Self::Fonts => warning_ui::YELLOW } }
+    pub fn icon(self) -> Icon { match self { Self::NotTester(_) | Self::Reference | Self::Fonts => Icon::Warning, Self::Debug | Self::Tracy => Icon::Debug } }
+    pub fn colors(self) -> [Color32;2] { match self { Self::NotTester(_) => [Color32::from_rgb(175, 32, 38), Color32::WHITE], Self::Reference => warning_ui::BLUE, Self::Debug | Self::Tracy | Self::Fonts => warning_ui::YELLOW } }
 }

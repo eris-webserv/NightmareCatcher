@@ -9,7 +9,7 @@
 // implementations. See the translator.README.txt file in the tools directory
 // for more information.
 //
-// $hash=eb74d96aefbde24d324aac7d7e5b8e82284cbb9d$
+// $hash=cd45acba96eff9567a35a8e640198d95f7c8efc8$
 //
 
 #ifndef CEF_LIBCEF_DLL_CPPTOC_TEST_CAPTURE_BROWSER_WINDOW_CALLBACK_CPPTOC_H_
@@ -24,7 +24,7 @@
 #include "include/test/cef_test_helpers.h"
 #include "libcef_dll/cpptoc/cpptoc_ref_counted.h"
 
-#if CEF_API_ADDED(CEF_NEXT)
+#if CEF_API_ADDED(15800)
 
 // Wrap a C++ class with a C structure.
 // This class may be instantiated and accessed wrapper-side only.
@@ -42,6 +42,6 @@ constexpr auto CefCaptureBrowserWindowCallbackCppToC_Wrap =
 constexpr auto CefCaptureBrowserWindowCallbackCppToC_Unwrap =
     CefCaptureBrowserWindowCallbackCppToC::Unwrap;
 
-#endif // CEF_API_ADDED(CEF_NEXT)
+#endif // CEF_API_ADDED(15800)
 
 #endif // CEF_LIBCEF_DLL_CPPTOC_TEST_CAPTURE_BROWSER_WINDOW_CALLBACK_CPPTOC_H_

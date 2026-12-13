@@ -66,15 +66,19 @@ impl Queue {
     }
 
     pub fn push(&self, commands: Vec<wgpu::CommandBuffer>, ctx: &egui::Context) {
-        self.pending.lock().push(Packet { commands, #[cfg(feature = "tracy")] ready: std::time::Instant::now() });
+        self.enqueue(commands);
         ctx.request_repaint();
     }
 
-    pub fn hand_off(&self, commands: wgpu::CommandBuffer, ctx: &egui::Context) -> Handoff {
+    fn enqueue(&self, commands: Vec<wgpu::CommandBuffer>) {
+        self.pending.lock().push(Packet { commands, #[cfg(feature = "tracy")] ready: std::time::Instant::now() });
+    }
+
+    pub fn hand_off(&self, commands: wgpu::CommandBuffer, request_paint: &dyn Fn()) -> Handoff {
         let commands = Arc::new(Mutex::new(Some(commands)));
         let (submitted, receiver) = mpsc::sync_channel(1);
         self.claims.lock().push(Claim { commands: commands.clone(), submitted });
-        ctx.request_repaint();
+        request_paint();
         Handoff { commands, submitted: receiver }
     }
 
@@ -101,8 +105,8 @@ impl Stream {
             .ok().map(|_| Permit(self.active.clone()))
     }
 
-    pub fn publish(&self, permit: Permit, commands: Vec<wgpu::CommandBuffer>, ctx: &egui::Context) {
+    pub fn enqueue(&self, permit: Permit, commands: Vec<wgpu::CommandBuffer>) {
         if let Some(last) = commands.last() { last.on_submitted_work_done(move || drop(permit)); }
-        self.queue.push(commands, ctx);
+        self.queue.enqueue(commands);
     }
 }

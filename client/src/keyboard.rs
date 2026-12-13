@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use eframe::egui::{Event, InputState, Key, Modifiers};
+use eframe::egui::{self, Event, InputState, Key, Modifiers};
+use winit::keyboard::{KeyCode, PhysicalKey};
 
 const LETTERS: [u16; 26] = [
 	0x1E, 0x30, 0x2E, 0x20, 0x12, 0x21, 0x22, 0x23, 0x17, 0x24, 0x25, 0x26, 0x32, 0x31, 0x18, 0x19, 0x10, 0x13, 0x1F, 0x14, 0x16, 0x2F, 0x11, 0x2D, 0x15, 0x2C,
@@ -20,6 +21,7 @@ fn table(key: Key) -> Option<(&'static str, i32, u16)> {
 		End => ("Southwest", 35, 0xE04F),
 		Insert => ("Insert", 45, 0xE052),
 		Delete => ("Delete", 46, 0xE053),
+		Clear => ("Center", 12, 0x4C),
 		Backspace => ("Back", 8, 0x0E),
 		Enter => ("Return", 13, 0x1C),
 		Escape => ("Escape", 27, 0x01),
@@ -88,6 +90,60 @@ pub fn key_name(key: Key) -> String {
 	table(key).map_or_else(|| format!("{key:?}"), |(name, ..)| name.into())
 }
 
+const DIGITS: [Key; 10] = [Key::Num0, Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
+const KEYPAD: [KeyCode; 10] = [KeyCode::Numpad0, KeyCode::Numpad1, KeyCode::Numpad2, KeyCode::Numpad3, KeyCode::Numpad4, KeyCode::Numpad5, KeyCode::Numpad6, KeyCode::Numpad7, KeyCode::Numpad8, KeyCode::Numpad9];
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub struct Keypad(usize);
+
+impl Keypad {
+	pub fn of(key: PhysicalKey) -> Option<Self> {
+		KEYPAD.iter().position(|&code| key == PhysicalKey::Code(code)).map(Self)
+	}
+
+	pub fn digit(self, key: Key) -> bool { key == DIGITS[self.0] }
+
+	pub fn code(self, key: Key) -> Option<i32> {
+		if self.digit(key) { Some(96 + self.0 as i32) } else { key_code(key, None) }
+	}
+
+	pub fn native(self) -> i32 {
+		let scan = [0x52, 0x4F, 0x50, 0x51, 0x4B, 0x4C, 0x4D, 0x47, 0x48, 0x49][self.0];
+		if cfg!(target_os = "macos") {
+			[0x52, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5B, 0x5C][self.0]
+		} else if cfg!(windows) { scan } else { scan + 8 }
+	}
+}
+
+// egui keeps the logical key for widgets; NC retains the keypad identity.
+#[derive(Clone, Default)]
+pub struct Keypads(Vec<(Key, bool, Keypad)>);
+
+impl Keypads {
+	fn id() -> egui::Id { egui::Id::unique("nc-keypad-input") }
+
+	pub fn mark(&mut self, event: &mut Event, pad: Keypad) {
+		if let Event::Key { key, physical_key, pressed, .. } = event {
+			*physical_key = None;
+			self.0.push((*key, *pressed, pad));
+		}
+	}
+
+	pub fn publish(&mut self, ctx: &egui::Context) {
+		ctx.data_mut(|data| data.insert_temp(Self::id(), std::mem::take(self)));
+	}
+
+	pub fn get(ctx: &egui::Context) -> Self {
+		ctx.data(|data| data.get_temp(Self::id())).unwrap_or_default()
+	}
+
+	pub fn take(&mut self, key: Key, physical: Option<Key>, pressed: bool) -> Option<Keypad> {
+		if physical.is_some() { return None; }
+		let index = self.0.iter().position(|(k, down, _)| (*k, *down) == (key, pressed))?;
+		Some(self.0.remove(index).2)
+	}
+}
+
 pub fn key_code(key: Key, physical: Option<Key>) -> Option<i32> {
 	if physical == Some(Key::Plus) {
 		return Some(107);
@@ -100,9 +156,8 @@ pub fn native_code(physical: Key) -> i32 {
 		return mac_code(physical).unwrap_or(0);
 	}
 	let Some((_, _, scan)) = table(physical) else { return 0 };
-	let extended = scan >> 8 == 0xE0;
 	if cfg!(windows) {
-		1 | i32::from(scan & 0xFF) << 16 | i32::from(extended) << 24
+		i32::from(scan)
 	} else if cfg!(target_os = "linux") {
 		let evdev = match scan {
 			0xE048 => 103,
@@ -196,9 +251,13 @@ fn mac_code(key: Key) -> Option<i32> {
 
 // the character a real NSEvent carries for a non-text key (NSEvent.h's NS*FunctionKey). CEF on mac reads it:
 // with 0, a key up of an editing key like Backspace or an arrow edits a second time
-pub fn native_char(native_code: i32) -> u16 {
+pub fn event_char(key: Key, native_code: i32) -> u16 {
 	if !cfg!(target_os = "macos") {
 		return 0;
+	}
+	if key == Key::Space { return b' ' as u16; }
+	if let &[c] = key.name().as_bytes() {
+		return u16::from(c.to_ascii_lowercase());
 	}
 	match native_code {
 		0x33 => 0x7F,
@@ -221,6 +280,7 @@ pub fn native_char(native_code: i32) -> u16 {
 
 struct Held {
 	key: Option<Key>,
+	pad: Option<Keypad>,
 	release: Vec<String>,
 	repeat: Vec<String>,
 	at: Instant,
@@ -236,7 +296,7 @@ pub struct Keyboard {
 }
 
 impl Keyboard {
-	fn press(&mut self, lookup: Lookup, name: &str, key: Option<Key>, mods: Modifiers, out: &mut Vec<String>) {
+	fn press(&mut self, lookup: Lookup, name: &str, key: Option<Key>, pad: Option<Keypad>, mods: Modifiers, out: &mut Vec<String>) {
 		if self.held.contains_key(name) {
 			return;
 		}
@@ -248,7 +308,7 @@ impl Keyboard {
 		if !repeat.is_empty() {
 			self.rep = Some((name.into(), at + Duration::from_millis(u64::from(self.ticks[0])).mul_f32(1.75)));
 		}
-		self.held.insert(name.into(), Held { key, release, repeat, at });
+		self.held.insert(name.into(), Held { key, pad, release, repeat, at });
 	}
 
 	fn release(&mut self, name: &str, out: &mut Vec<String>) {
@@ -282,6 +342,16 @@ impl Keyboard {
 		self.held.contains_key(name)
 	}
 
+	pub fn name(&self, key: Key, physical: Option<Key>, pad: Option<Keypad>) -> String {
+		if let Some(pad) = pad {
+			if let Some((held, _)) = self.held.iter().find(|(_, held)| held.pad == Some(pad)) {
+				return held.clone();
+			}
+			if pad.digit(key) { return format!("Numpad{}", pad.0); }
+		}
+		key_name(physical.unwrap_or(key))
+	}
+
 	pub fn release_typed(&mut self) -> Vec<String> {
 		let mut out = Vec::new();
 		let typed: Vec<String> = self.held.keys().filter(|name| char_key(name)).cloned().collect();
@@ -291,7 +361,7 @@ impl Keyboard {
 		out
 	}
 
-	pub fn update(&mut self, events: &[Event], input: &InputState, lookup: Lookup, ticks: [u32; 2]) -> Vec<String> {
+	pub fn update(&mut self, events: &[Event], input: &InputState, lookup: Lookup, ticks: [u32; 2], mut pads: Keypads) -> Vec<String> {
 		self.ticks = ticks;
 		let mut out = Vec::new();
 		for event in events {
@@ -302,27 +372,37 @@ impl Keyboard {
 				_ => None,
 			};
 			if let Some(key) = clipboard {
-				self.press(lookup, &key_name(key), None, input.modifiers, &mut out);
+				self.press(lookup, &key_name(key), None, None, input.modifiers, &mut out);
 			}
 			if let Event::Key { key, physical_key, pressed, repeat, modifiers } = event {
 				if matches!(key, Key::SuperLeft | Key::SuperRight) {
 					continue;
 				}
-				let name = key_name(physical_key.unwrap_or(*key));
+				let pad = pads.take(*key, *physical_key, *pressed);
+				let name = self.name(*key, *physical_key, pad);
 				match (pressed, repeat) {
-					(true, true) => {}
-					(true, false) => self.press(lookup, &name, Some(*key), *modifiers, &mut out),
-					(false, _) => self.release(&name, &mut out),
+					(true, true) if pad.is_none() => {}
+					(true, _) => self.press(lookup, &name, pad.is_none().then_some(*key), pad, *modifiers, &mut out),
+					(false, _) if self.held.get(&name).is_some_and(|held| held.pad == pad) => self.release(&name, &mut out),
+					_ => {}
 				}
 			}
 		}
-		out.extend(self.sweep(input));
+		out.extend(self.sweep(input, Keypads::default()));
 		self.repeat(&mut out);
 		out
 	}
 
-	pub fn sweep(&mut self, input: &InputState) -> Vec<String> {
+	pub fn sweep(&mut self, input: &InputState, mut pads: Keypads) -> Vec<String> {
 		let mut out = Vec::new();
+		for event in &input.events {
+			if let Event::Key { key, physical_key, pressed: false, .. } = event
+				&& let Some(pad) = pads.take(*key, *physical_key, false)
+			{
+				let name = self.name(*key, *physical_key, Some(pad));
+				if self.held.get(&name).is_some_and(|held| held.pad == Some(pad)) { self.release(&name, &mut out); }
+			}
+		}
 		let gone: Vec<String> =
 			self.held.iter().filter(|(_, held)| held.key.is_some_and(|key| !input.key_down(key))).map(|(name, _)| name.clone()).collect();
 		for name in gone {

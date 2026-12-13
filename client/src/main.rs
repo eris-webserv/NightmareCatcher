@@ -6,6 +6,7 @@ mod audio;
 mod browser;
 mod build_info;
 mod completion;
+mod compositor;
 mod dmabuf;
 mod fonts;
 #[cfg(feature = "tracy")]
@@ -45,6 +46,19 @@ fn backends(backend: Backend) -> wgpu::Backends {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
 	if std::env::args().nth(1).as_deref() == Some("--build-info") {
 		build_info::current().print();
+		return Ok(());
+	}
+	if build_info::EXPIRES.is_some_and(|at| byold_build_info::remaining(at) == 0) {
+		eprintln!("{}", byold_build_info::EXPIRED);
+		let title = byold_build_info::EXPIRED_TITLE;
+		let options = eframe::NativeOptions {
+			renderer: eframe::Renderer::Wgpu,
+			viewport: egui::ViewportBuilder::default().with_inner_size(byold_ui::EXPIRY_WINDOW_SIZE).with_resizable(false),
+			..Default::default()
+		};
+		eframe::run_native(title, options, Box::new(move |_| {
+			Ok(Box::new(startup::Error(title, byold_build_info::EXPIRED.into())))
+		}))?;
 		return Ok(());
 	}
 	if let Err(error) = fonts::configure() {
@@ -106,16 +120,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 		Ok(cef) => cef,
 		Err(error) => {
 			options.viewport = options.viewport.with_title("nuh uh").with_inner_size([460.0, 104.0]).with_min_inner_size([460.0, 104.0]).with_resizable(false);
-			eframe::run_native("nuh uh", options, Box::new(move |_| Ok(Box::new(startup::Error(error)))))?;
+			eframe::run_native("nuh uh", options, Box::new(move |_| Ok(Box::new(startup::Error::from(error)))))?;
 			return Ok(());
 		}
 	};
-	eframe::run_native(
-		"NightmareCatcher",
-		options,
-		Box::new(move |cc| Ok(Box::new(app::App::new(cc, settings, address, credentials)))),
-	)?;
-	// eframe drops the app before the window, so CEF shutdown (seconds, with webviews open) has to wait until out here
+	compositor::run(options, settings, address, credentials)?;
 	drop(cef);
 	Ok(())
 }

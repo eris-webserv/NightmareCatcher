@@ -1,0 +1,13 @@
+--- a/media/media_options.gni
++++ b/media/media_options.gni
+@@ -279,7 +279,9 @@
+   alternate_cdm_storage_id_key = ""
+ }
+ 
+-assert(!enable_cdm_host_verification || is_mac || is_win,
++# nc: the args are global, so a linux host toolchain under a windows/mac cross-build sees them too
++assert(!enable_cdm_host_verification || is_mac || is_win ||
++           current_toolchain != default_toolchain,
+        "CDM host verification is only supported on Mac and Windows.")
+ 
+ # https://crbug.com/1475137#c37

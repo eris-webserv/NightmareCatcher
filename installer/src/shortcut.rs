@@ -1,6 +1,18 @@
 use std::{io, path::Path};
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub fn create(executable: &Path) -> io::Result<()> {
+    let desktop = directories_next::UserDirs::new().and_then(|dirs| dirs.desktop_dir().map(Path::to_path_buf))
+        .ok_or_else(|| io::Error::other("no desktop folder configured"))?;
+    let path = desktop.join("BYOLD.app");
+    match std::fs::read_link(&path) {
+        Ok(target) if target == executable => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => std::os::unix::fs::symlink(executable,path),
+        _ => Err(io::Error::other("refusing to replace an unrelated BYOLD.app")),
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn create(executable: &Path) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let desktop = directories_next::UserDirs::new().and_then(|dirs| dirs.desktop_dir().map(Path::to_path_buf))

@@ -9,12 +9,12 @@
 #include "include/cef_base.h"
 #include "include/cef_browser.h"
 
-#if CEF_API_ADDED(CEF_NEXT)
+#if CEF_API_ADDED(15800)
 ///
 /// Handles portable input events on the UI thread. Keyboard callbacks run
 /// before the corresponding CefKeyboardHandler callbacks.
 ///
-/*--cef(source=client,added=next)--*/
+/*--cef(source=client,added=15800)--*/
 class CefInputHandler : public virtual CefBaseRefCounted {
 public:
   ///
@@ -54,7 +54,36 @@ public:
                                const CefInputEventContext &context) {
     return false;
   }
+
+  ///
+  /// Called before a mouse event is offered to the renderer. Return true to
+  /// consume the event or false to continue normal processing. Wheel events
+  /// are not delivered here. The snapshot uses the receiving widget's DIPs;
+  /// it may differ from injected coordinates after frame or popup routing.
+  /// No native event handle is available. If consuming a down event, also
+  /// consume its corresponding up event to preserve a coherent event stream.
+  /// Keep handling simple and defer complex work to avoid re-entrancy.
+  ///
+  /*--cef()--*/
+  virtual bool OnPreMouseEvent(CefRefPtr<CefBrowser> browser,
+                               const CefMouseInputEvent &event) {
+    return false;
+  }
+
+  ///
+  /// Called before a gesture event is offered to the renderer. Return true to
+  /// consume the event or false to continue normal processing. This is a
+  /// handling opportunity, not notification of every submitted gesture.
+  /// Chromium may filter gestures before this callback. No native event handle
+  /// is available. Preserve coherent gesture sequences when consuming events
+  /// and defer complex work to avoid re-entrancy.
+  ///
+  /*--cef()--*/
+  virtual bool OnPreGestureEvent(CefRefPtr<CefBrowser> browser,
+                                 const CefGestureInputEvent &event) {
+    return false;
+  }
 };
-#endif // CEF_API_ADDED(CEF_NEXT)
+#endif // CEF_API_ADDED(15800)
 
 #endif // CEF_INCLUDE_CEF_INPUT_HANDLER_H_

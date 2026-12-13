@@ -32,6 +32,7 @@ pub struct Screen {
 	cursor_textures: BTreeMap<u32, (egui::TextureHandle, [f32; 2])>,
 	cursor_asked: std::collections::BTreeSet<u32>,
 	browsers: BTreeMap<String, Browser>,
+	request_paint: Arc<dyn Fn() + Send + Sync>,
 	inputs: BTreeMap<String, String>,
 	fps: u32,
 	dragging: Option<String>,
@@ -223,7 +224,7 @@ impl Drop for Screen {
 }
 
 impl Screen {
-	pub fn new(pages: Arc<Pages>, fps: u32, map: Map, state: Option<eframe::egui_wgpu::RenderState>, ctx: egui::Context) -> Self {
+	pub fn new(pages: Arc<Pages>, fps: u32, map: Map, state: Option<eframe::egui_wgpu::RenderState>, ctx: egui::Context, request_paint: Arc<dyn Fn() + Send + Sync>) -> Self {
 		Self {
 			gpu: state.map(|state| crate::dmabuf::Factory::new(state, ctx)),
 			pages,
@@ -245,6 +246,7 @@ impl Screen {
 			cursor_textures: BTreeMap::new(),
 			cursor_asked: Default::default(),
 			browsers: BTreeMap::new(),
+			request_paint,
 			inputs: BTreeMap::new(),
 			fps,
 			dragging: None,
@@ -401,7 +403,7 @@ impl Screen {
 				Some("transparent" | "none") => 0,
 				other => color(other).map_or(0xffff_ffff, |c| 0xff00_0000 | u32::from(c.r()) << 16 | u32::from(c.g()) << 8 | u32::from(c.b())),
 			};
-			match Browser::new(id, host, self.fps, background, self.gpu.as_ref()) {
+			match Browser::new(id, host, self.fps, background, self.gpu.as_ref(), self.request_paint.clone()) {
 				Ok(b) => {
 					self.browsers.insert(id.to_owned(), b);
 				}
@@ -415,6 +417,12 @@ impl Screen {
 	}
 
 	pub fn gpu_failed(&self) -> Option<String> { self.browsers.values().find_map(Browser::gpu_failed) }
+
+	pub fn prepare_paint(&mut self, ctx: &egui::Context) -> bool {
+		let mut changed = false;
+		for browser in self.browsers.values_mut() { changed |= browser.prepare_paint(ctx); }
+		changed
+	}
 
 	pub fn show(&mut self, ui: &mut egui::Ui) {
 		nc_tracy::zone!("Screen::show");
@@ -569,17 +577,15 @@ impl Screen {
 					let doc = docs.get(&control.id).filter(|d| d.popup.is_none());
 					if let Some(doc) = doc {
 						let id = egui::Id::unique(("browser", &control.id));
+						let focus = self.focus_next == Some(id) && ui.is_enabled() && !ui.is_sizing_pass();
 						if let Some(browser) = self.browser(&control.id) {
 							browser.open(&doc.file, doc.revision);
-							browser.show(ui, *rect, id);
-							if self.focus_next == Some(id) {
-								ui.memory_mut(|m| m.request_focus(id));
-								self.focus_next = None;
-							}
+							browser.show(ui, *rect, id, focus);
 							if ui.memory(|m| m.has_focus(id)) {
 								self.focused = Some(control.name());
 							}
 						}
+						if focus { self.focus_next = None; }
 					} else if let Some(bg) = bg {
 						ui.painter().rect_filled(*rect, 0.0, bg);
 					}
@@ -767,7 +773,13 @@ impl Screen {
 		egui::Popup::new(id, ctx.clone(), egui::PopupAnchor::Position(menu.at), layer)
 			.kind(egui::PopupKind::Menu)
 			.layout(egui::Layout::top_down_justified(egui::Align::Min))
-			.style(egui::containers::menu::menu_style)
+			.style(|style: &mut egui::Style| {
+				egui::containers::menu::menu_style(style);
+				let visuals = &mut style.visuals;
+				visuals.widgets.hovered.weak_bg_fill = visuals.selection.bg_fill;
+				visuals.widgets.active.weak_bg_fill = visuals.selection.bg_fill.gamma_multiply(0.75);
+				visuals.widgets.open.weak_bg_fill = visuals.selection.bg_fill;
+			})
 			.gap(0.0)
 			.open_memory(open.then_some(egui::SetOpenCommand::Bool(true)))
 			.show(|ui| {
@@ -839,7 +851,7 @@ impl Screen {
 
 	// macros take their keys from a focused input before it can act on them, the way stock swallows the message
 	fn claim(&mut self, ctx: &egui::Context) {
-		use crate::keyboard::{key_name, passes};
+		use crate::keyboard::{Keypads, passes};
 		self.claimed = None;
 		let Some(typing) = self.typing.take() else { return };
 		let bound = |name: &str, mods: egui::Modifiers| {
@@ -850,10 +862,11 @@ impl Screen {
 			})
 		};
 		let mut taken = Vec::new();
+		let mut pads = Keypads::get(ctx);
 		ctx.input_mut(|i| {
 			i.events.retain(|event| {
 				let egui::Event::Key { key, physical_key, pressed, modifiers, .. } = event else { return true };
-				let name = key_name(physical_key.unwrap_or(*key));
+				let name = self.keyboard.name(*key, *physical_key, pads.take(*key, *physical_key, *pressed));
 				let take = if *pressed { passes(&name, *modifiers, &typing) && bound(&name, *modifiers) } else { self.keyboard.holds(&name) };
 				if take { taken.push(event.clone()); }
 				!take
@@ -875,15 +888,16 @@ impl Screen {
 		let focus = ctx.memory(|m| m.focused());
 		let free = focus.is_none_or(|id| maps.contains(&id));
 		let claimed = self.claimed.take().filter(|_| !free);
+		let pads = crate::keyboard::Keypads::get(ctx);
 		let ours = ctx.input(|i| i.focused) && (free || claimed.is_some());
 		let commands = if menu {
-			ctx.input(|i| self.keyboard.sweep(i))
+			ctx.input(|i| self.keyboard.sweep(i, pads))
 		} else if ours {
 			let pages = self.pages.clone();
 			let lookup = move |key: &str, mods: egui::Modifiers, suffix: &str| pages.macro_command(key, mods, suffix);
 			let ticks = *self.pages.ticks.lock();
 			let mut out = if claimed.is_some() { self.keyboard.release_typed() } else { Vec::new() };
-			out.extend(ctx.input(|i| self.keyboard.update(claimed.as_deref().unwrap_or(&i.events), i, &lookup, ticks)));
+			out.extend(ctx.input(|i| self.keyboard.update(claimed.as_deref().unwrap_or(&i.events), i, &lookup, ticks, pads)));
 			out
 		} else {
 			self.keyboard.release_all()
@@ -1061,19 +1075,18 @@ impl Screen {
 							.show(ui, |ui| debug_ui(ui, browser, &self.pages, script, port));
 					}
 					let rect = Rect::from_min_size(ui.cursor().min, content);
+					let browser_id = egui::Id::unique(("browser", id));
+					let asked = get("focus").is_some_and(|v| matches!(v.as_str(), "true" | "1"));
+					let interactive = ui.is_enabled() && !ui.is_sizing_pass();
+					let focus = interactive && (self.open_popups.insert(id.clone()) || asked);
 					if let Some(browser) = self.browser(id) {
 						browser.open(&doc.file, doc.revision);
-						browser.show(ui, rect, egui::Id::unique(("browser", id)));
+						browser.show(ui, rect, browser_id, focus);
 					}
-					// like a skin window, a popup takes the keyboard when it shows (tgui's key capture prompt waits on that)
-					let asked = get("focus").is_some_and(|v| matches!(v.as_str(), "true" | "1"));
-					if self.open_popups.insert(id.clone()) || asked {
-						ui.memory_mut(|m| m.request_focus(egui::Id::unique(("browser", id))));
-					}
-					if asked && let Some(c) = self.pages.skin.lock().find_mut(id) {
+					if interactive && asked && let Some(c) = self.pages.skin.lock().find_mut(id) {
 						c.props.remove("focus");
 					}
-					if ui.memory(|m| m.has_focus(egui::Id::unique(("browser", id)))) {
+					if ui.memory(|m| m.has_focus(browser_id)) {
 						self.focused = Some(self.pages.skin.lock().find(id).map_or_else(|| id.clone(), skin::Control::name));
 					}
 					let children: Vec<(skin::Control, Rect)> = self

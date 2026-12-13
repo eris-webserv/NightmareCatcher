@@ -1,0 +1,17 @@
+{
+  "type": "source-built-minimal",
+  "name": "cef_binary_158.0.7+g8900448+chromium-158.0.8127.108_windows64_minimal",
+  "sha1": "1df05af3a1dd10795544c70a332ff4bbd5292202",
+  "sha1_scope": "libcef.dll",
+  "cef_commit": "89004482e7003e635a6178275ac8c294c1512103",
+  "chromium": "158.0.8127.108",
+  "api_version": 15800,
+  "api_hash_windows": "30117326d4dc19db39e31a890ef52c85b8680e76",
+  "patches": [
+    "libs/cef-nc-clipboard.patch",
+    "libs/cef-cross-build.patch",
+    "libs/cef-nc-skia-flush.patch",
+    "libs/cef-nc-capture-without-gpu.patch",
+    "libs/cef-nc-osr-shmem-fallback.patch"
+  ]
+}

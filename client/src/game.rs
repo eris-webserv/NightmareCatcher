@@ -336,7 +336,17 @@ impl Pages {
 	}
 
 	pub fn winset_text(&self, control: &str, text: &str, url: bool) {
-		skin::run_winset(text, url, &|key| self.current(control, key), &mut |key, value| self.winset(control, vec![(key, value)]));
+		self.winset_assignments(control, skin::assignments(text, url));
+	}
+
+	fn winset_assignments(&self, control: &str, assignments: Vec<skin::Assign>) {
+		skin::run_winset(assignments, |key| self.current(control, key), |pairs| {
+			if control.is_empty() {
+				for pair in pairs { self.winset(control, vec![pair]); }
+			} else {
+				self.winset(control, pairs);
+			}
+		});
 	}
 
 	fn current(&self, control: &str, key: &str) -> String {
@@ -363,9 +373,13 @@ impl Pages {
 				*bits = browser_options(*bits, value);
 			}
 		}
-		let pairs = self.unplace(control, pairs);
-		let commands = self.skin.lock().winset(control, pairs);
-		self.layout_wanted.fetch_add(1, Ordering::AcqRel);
+		let commands = {
+			let mut skin = self.skin.lock();
+			let pairs = self.unplace(&skin, control, pairs);
+			let commands = skin.winset(control, pairs);
+			self.layout_wanted.fetch_add(1, Ordering::AcqRel);
+			commands
+		};
 		for command in commands {
 			self.command(&self.expand(&command, None, &|_| None));
 		}
@@ -373,9 +387,9 @@ impl Pages {
 	}
 
 	// see Skin::unplace
-	fn unplace(&self, control: &str, pairs: Vec<(String, String)>) -> Vec<(String, String)> {
-		let skin = self.skin.lock();
-		let placed = self.rects(&skin);
+	fn unplace(&self, skin: &Skin, control: &str, pairs: Vec<(String, String)>) -> Vec<(String, String)> {
+		let placed = self.rects(skin);
+		let mut anchored = None;
 		pairs
 			.into_iter()
 			.map(|(key, value)| {
@@ -383,7 +397,12 @@ impl Pages {
 					Some((id, prop)) if control.is_empty() => (id, prop),
 					_ => (control, key.as_str()),
 				};
-				let converted = skin.find(id).filter(|_| matches!(prop, "size" | "pos")).and_then(|c| skin.unplace(c, prop, &value, *placed.get(&c.window)?));
+				if !control.is_empty() && matches!(prop, "anchor1" | "anchor2") {
+					if anchored.is_none() { anchored = skin.find(control).cloned(); }
+					if let Some(c) = &mut anchored { c.props.insert(key.clone(), value.clone()); }
+				}
+				let converted = anchored.as_ref().or_else(|| skin.find(id)).filter(|_| matches!(prop, "size" | "pos"))
+					.and_then(|c| skin.unplace(c, prop, &value, *placed.get(&c.window)?));
 				(key, converted.unwrap_or(value))
 			})
 			.collect()
@@ -618,13 +637,10 @@ impl Host for Pages {
 	}
 
 	fn winset(&self, _view: &str, query: &str) {
-		let id = skin::assignments(query, true).into_iter().find(|a| a.key == "id").map(|a| a.value).unwrap_or_default();
-		// pages glue settings with ; as often as & (tg's tooltip.html: "id=mainwindow.tooltip;size=..;is-visible=true")
-		skin::run_winset(query, true, &|key| self.current(&id, key), &mut |key, value| {
-			if key != "id" {
-				Pages::winset(self, &id, vec![(key, value)]);
-			}
-		});
+		let mut assignments = skin::assignments(query, true);
+		let id = assignments.iter().find(|a| a.key == "id").map(|a| a.value.clone()).unwrap_or_default();
+		assignments.retain(|a| a.key != "id");
+		self.winset_assignments(&id, assignments);
 	}
 
 	fn winget(&self, _view: &str, query: &str) -> String {

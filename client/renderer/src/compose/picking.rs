@@ -20,10 +20,10 @@ fn geometry(at: [f32; 2], size: [f32; 2], transforms: &Transform) -> ([f32; 2], 
 	(o, [a[0] - o[0], a[1] - o[1]], [b[0] - o[0], b[1] - o[1]])
 }
 
-impl Walk<'_, '_> {
-	fn pick_cell(&mut self, e: &Entry, entry: Option<usize>) -> Option<Cell> {
+impl<'a> Walk<'a, '_> {
+	fn pick_cell(&mut self, e: &Entry, entry: Option<usize>) -> Option<Cell<'a>> {
 		let ResolvedCell { sheet, state, index } = self.resolve_cell(e, entry)?;
-		Some(Cell { layer: 0, rect: [0.0; 4], w: sheet.width as f32, h: sheet.height as f32, sheet: sheet.clone(), state, index })
+		Some(Cell { layer: 0, rect: [0.0; 4], w: sheet.width as f32, h: sheet.height as f32, sheet, state, index })
 	}
 
 	fn pick_props(&self, e: &Entry) -> Option<(Member, u32, u64)> {
@@ -136,7 +136,7 @@ impl Walk<'_, '_> {
 				if let Some(c) = cell {
 					let size = [c.w, c.h];
 					let source = Pick { atom, app, flags: 0, opacity: 1, screen: false, plane: 0, layer: 0.0, anchor: [0.0; 2],
-						origin: [0.0; 2], a: [c.w, 0.0], b: [0.0, c.h], sheet: Some(c.sheet), size, state: c.state, cell: c.index, icon_offset: [0.0; 2], coordinates: None, href: None, link_id: None, own_turf: false, masks: Vec::new() };
+						origin: [0.0; 2], a: [c.w, 0.0], b: [0.0, c.h], sheet: Some(c.sheet.clone()), size, state: c.state, cell: c.index, icon_offset: [0.0; 2], coordinates: None, href: None, link_id: None, own_turf: false, masks: Vec::new() };
 					(vec![source], size, [0.0; 2])
 				} else { (Vec::new(), [w, h], [0.0; 2]) }
 			} else { (Vec::new(), [w, h], [0.0; 2]) };

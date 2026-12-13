@@ -14,7 +14,7 @@ pub struct WindowIcon {
 
 impl WindowIcon {
 	#[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
-	pub fn show(&mut self, ctx: &egui::Context, frame: &eframe::Frame, name: &str, png: &[u8]) {
+	pub fn show(&mut self, ctx: &egui::Context, window: &winit::window::Window, name: &str, png: &[u8]) {
 		if self.shown.as_deref() == Some(name) {
 			return;
 		}
@@ -25,7 +25,7 @@ impl WindowIcon {
 		};
 		// winit 0.30 drops icons on the floor under wayland, so we speak the protocol ourselves
 		#[cfg(target_os = "linux")]
-		if let Some(window) = frame.winit_window() {
+		{
 			self.wayland.set(window, &image);
 			ctx.request_repaint();
 		}

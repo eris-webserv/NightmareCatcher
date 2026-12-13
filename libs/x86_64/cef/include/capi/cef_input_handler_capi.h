@@ -33,7 +33,7 @@
 // by hand. See the translator.README.txt file in the tools directory for
 // more information.
 //
-// $hash=6f2d65585025fd56606336352e16dbd2f707b72b$
+// $hash=10beb5a0e1e5ad6b795ba27a43b222ea4ccaeef2$
 //
 
 #ifndef CEF_INCLUDE_CAPI_CEF_INPUT_HANDLER_CAPI_H_
@@ -51,7 +51,7 @@
 extern "C" {
 #endif
 
-#if CEF_API_ADDED(CEF_NEXT)
+#if CEF_API_ADDED(15800)
 
 ///
 /// Handles portable input events on the UI thread. Keyboard callbacks run
@@ -99,9 +99,34 @@ typedef struct _cef_input_handler_t {
       struct _cef_input_handler_t *self, struct _cef_browser_t *browser,
       const struct _cef_keyboard_input_event_t *event,
       const struct _cef_input_event_context_t *context);
+
+  ///
+  /// Called before a mouse event is offered to the renderer. Return true (1) to
+  /// consume the event or false (0) to continue normal processing. Wheel events
+  /// are not delivered here. The snapshot uses the receiving widget's DIPs; it
+  /// may differ from injected coordinates after frame or popup routing. No
+  /// native event handle is available. If consuming a down event, also consume
+  /// its corresponding up event to preserve a coherent event stream. Keep
+  /// handling simple and defer complex work to avoid re-entrancy.
+  ///
+  int(CEF_CALLBACK *on_pre_mouse_event)(
+      struct _cef_input_handler_t *self, struct _cef_browser_t *browser,
+      const struct _cef_mouse_input_event_t *event);
+
+  ///
+  /// Called before a gesture event is offered to the renderer. Return true (1)
+  /// to consume the event or false (0) to continue normal processing. This is a
+  /// handling opportunity, not notification of every submitted gesture.
+  /// Chromium may filter gestures before this callback. No native event handle
+  /// is available. Preserve coherent gesture sequences when consuming events
+  /// and defer complex work to avoid re-entrancy.
+  ///
+  int(CEF_CALLBACK *on_pre_gesture_event)(
+      struct _cef_input_handler_t *self, struct _cef_browser_t *browser,
+      const struct _cef_gesture_input_event_t *event);
 } cef_input_handler_t;
 
-#endif // CEF_API_ADDED(CEF_NEXT)
+#endif // CEF_API_ADDED(15800)
 
 #ifdef __cplusplus
 }

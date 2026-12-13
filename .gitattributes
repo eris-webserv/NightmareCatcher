@@ -1,6 +1,10 @@
 libs/**/*.so filter=lfs diff=lfs merge=lfs -text
 libs/**/*.so.* filter=lfs diff=lfs merge=lfs -text
 libs/**/*.a filter=lfs diff=lfs merge=lfs -text
+libs/**/*.dll filter=lfs diff=lfs merge=lfs -text
+libs/**/*.exe filter=lfs diff=lfs merge=lfs -text
+libs/**/*.lib filter=lfs diff=lfs merge=lfs -text
+"libs/**/Versions/*/Chromium Embedded Framework" filter=lfs diff=lfs merge=lfs -text
 libs/**/*.pak filter=lfs diff=lfs merge=lfs -text
 libs/**/*.dat filter=lfs diff=lfs merge=lfs -text
 libs/**/*.bin filter=lfs diff=lfs merge=lfs -text

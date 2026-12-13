@@ -402,7 +402,7 @@ impl Builder<'_> {
 	#[allow(clippy::too_many_arguments)]
 	fn expand(
 		&mut self,
-		a: &Arc<Look>,
+		a: &Look,
 		timing: Timing,
 		p: &Inherited,
 		src: &Src,
@@ -571,7 +571,7 @@ impl Builder<'_> {
 		&mut self,
 		thing: Option<&Thing>,
 		turf: Option<u32>,
-		a: &Arc<Look>,
+		a: &Look,
 		timing: Timing,
 		x: f32,
 		y: f32,
@@ -600,14 +600,14 @@ impl Builder<'_> {
 			let own_end = b.out.len();
 			for &index in images {
 				let image: &ImageInfo = &world.images[index];
-				let Some(app) = world.app(image.app).cloned() else {
+				let Some(app) = world.app(image.app) else {
 					continue;
 				};
 				let target = Ref {
 					tag: 0x0D,
 					id: image.id,
 				};
-				let looked = b.look.look(world, b.icons, None, target, &app);
+				let looked = b.look.look(world, b.icons, None, target, app);
 				b.animated += usize::from(looked.animated);
 				let img = looked.look;
 				if img.overrides() && b.out.get(at0).is_some_and(|&e| !b.arena[e].gone) {
@@ -664,12 +664,12 @@ impl Builder<'_> {
 		let Some(thing) = world.get(kind, id) else {
 			return false;
 		};
-		let Some(app) = world.app(thing.app).cloned() else {
+		let Some(app) = world.app(thing.app) else {
 			return false;
 		};
 		let looked = self
 			.look
-			.look(world, self.icons, Some(thing), atom_ref(thing), &app);
+			.look(world, self.icons, Some(thing), atom_ref(thing), app);
 		self.animated += usize::from(looked.animated);
 		let b = looked.look;
 		let vf = b.vis_flags;
@@ -727,7 +727,7 @@ impl Builder<'_> {
 		anchor: Option<(u32, u32)>,
 	) -> bool {
 		let world = self.world;
-		let Some(app) = world.turf_at(x, y, z).and_then(|id| world.app(id).cloned()) else {
+		let Some(app) = world.turf_at(x, y, z).and_then(|id| world.app(id)) else {
 			self.notes.push(format!(
 				"turf {},{},{} in vis_contents: its appearance is not known",
 				x + 1,
@@ -740,7 +740,7 @@ impl Builder<'_> {
 			tag: Ref::TURF,
 			id: cell,
 		};
-		let looked = self.look.look(world, self.icons, None, target, &app);
+		let looked = self.look.look(world, self.icons, None, target, app);
 		self.animated += usize::from(looked.animated);
 		let b = looked.look;
 		let vf = b.vis_flags;
@@ -772,7 +772,7 @@ impl Builder<'_> {
 			let Some(thing) = world.get(kind, id) else {
 				continue;
 			};
-			let Some(app) = world.app(thing.app).cloned() else {
+			let Some(app) = world.app(thing.app) else {
 				continue;
 			};
 			let seeing = self.sight.is_some();
@@ -787,7 +787,7 @@ impl Builder<'_> {
 			}
 			let looked = self
 				.look
-				.look(world, self.icons, Some(thing), atom_ref(thing), &app);
+				.look(world, self.icons, Some(thing), atom_ref(thing), app);
 			self.animated += usize::from(looked.animated);
 			let ma = looked.look;
 			let mf = ma.vis_flags;
@@ -887,9 +887,9 @@ impl Builder<'_> {
 			return;
 		}
 		self.area(t.cell, t.px, t.py, &t.src);
-		if let Some(app) = world.turf_at(t.x, t.y, world.rect.z).and_then(|id| world.app(id).cloned()) {
+		if let Some(app) = t.src.atom.and_then(|(_, id)| world.app(id)) {
 			let target = Ref { tag: Ref::TURF, id: t.cell };
-			let looked = self.look.look(world, self.icons, None, target, &app);
+			let looked = self.look.look(world, self.icons, None, target, app);
 			self.animated += usize::from(looked.animated);
 			self.atom(None, Some(t.cell), &looked.look, looked.timing, t.px, t.py, &t.src, 0);
 		}
@@ -955,12 +955,12 @@ impl Builder<'_> {
 		let world = self.world;
 		let (tw, th) = self.tile;
 		let (Some(thing), true) = (world.get(kind, id), !(t.cover && !t.shown)) else { return };
-		let Some(app) = world.app(thing.app).cloned() else { return };
-		let hidden = if t.unseen && t.shown { app.invisibility > self.see_invisible() } else { self.sight.is_some_and(|sight| sight.unseen(thing, &app)) };
+		let Some(app) = world.app(thing.app) else { return };
+		let hidden = if t.unseen && t.shown { app.invisibility > self.see_invisible() } else { self.sight.is_some_and(|sight| sight.unseen(thing, app)) };
 		if hidden {
 			return;
 		}
-		let looked = self.look.look(world, self.icons, Some(thing), atom_ref(thing), &app);
+		let looked = self.look.look(world, self.icons, Some(thing), atom_ref(thing), app);
 		self.animated += usize::from(looked.animated);
 		let [dx, dy] = draw_offset(looked.pixel, thing.step);
 		let below = |d: f32, size: f32| if d < 0.0 { (d / size).floor() as i32 } else { 0 };
@@ -987,7 +987,7 @@ impl Builder<'_> {
 		}
 	}
 
-	fn screen_size(&mut self, thing: &Thing, look: &Arc<Look>) -> (f32, f32) {
+	fn screen_size(&mut self, thing: &Thing, look: &Look) -> (f32, f32) {
 		if look.appearance_flags() & AF_TILE_BOUND != 0 { return self.tile; }
 		self.arena.clear();
 		self.out.clear();
@@ -1017,12 +1017,12 @@ impl Builder<'_> {
 			let Some(thing) = world.get(kind, id) else {
 				return;
 			};
-			let Some(app) = world.app(thing.app).cloned() else {
+			let Some(app) = world.app(thing.app) else {
 				return;
 			};
 			let looked = self
 				.look
-				.look(world, self.icons, Some(thing), atom_ref(thing), &app);
+				.look(world, self.icons, Some(thing), atom_ref(thing), app);
 			self.animated += usize::from(looked.animated);
 			let a = looked.look;
 			if map_of(&a.screen_loc).as_deref() != setup.map.as_deref() {

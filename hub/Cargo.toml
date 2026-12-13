@@ -8,6 +8,7 @@ description = "BYOLD native hub"
 default = ["desktop", "rc", "debug"]
 rc = []
 rc2 = []
+nottester = []
 debug = []
 desktop = ["dep:rodio", "dep:eframe", "dep:zeroize", "dep:getrandom", "dep:image", "dep:byold-ui", "dep:wire", "dep:security-framework"]
 

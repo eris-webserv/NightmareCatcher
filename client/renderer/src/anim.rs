@@ -1,5 +1,6 @@
 use std::{
 	f64::consts::PI,
+	ops::Deref,
 	sync::{Arc, OnceLock},
 };
 
@@ -879,8 +880,24 @@ fn animated_app(world: &World, target: Ref, at: f64) -> Option<(Look, u32, bool)
 	Some((base?, fields, active))
 }
 
-pub struct Looked {
-	pub look: Arc<Look>,
+pub enum EvaluatedLook<'a> {
+	Base(&'a Look),
+	Animated(Box<Look>),
+}
+
+impl Deref for EvaluatedLook<'_> {
+	type Target = Look;
+
+	fn deref(&self) -> &Look {
+		match self {
+			Self::Base(look) => look,
+			Self::Animated(look) => look,
+		}
+	}
+}
+
+pub struct Looked<'a> {
+	pub look: EvaluatedLook<'a>,
 	pub pixel: [i32; 4],
 	pub timing: Timing,
 	pub animated: bool,
@@ -892,14 +909,14 @@ pub struct Looker {
 }
 
 impl Looker {
-	pub fn look(
+	pub fn look<'a>(
 		&self,
 		world: &World,
 		icons: &FastMap<u32, IconSlot>,
 		thing: Option<&Thing>,
 		target: Ref,
-		app: &Arc<Look>,
-	) -> Looked {
+		app: &'a Look,
+	) -> Looked<'a> {
 		let mut pixel = thing.map_or([0; 4], |thing| thing.pixel);
 		let animated = animated_app(world, target, self.now);
 		let mut playing = false;
@@ -923,7 +940,7 @@ impl Looker {
 		};
 		if let Some((info, _)) = flick {
 			playing = true;
-			let mut flicked = look.take().unwrap_or_else(|| (**app).clone());
+			let mut flicked = look.take().unwrap_or_else(|| app.clone());
 			flicked.icon_state = info.state.clone();
 			if let Some(icon) = info.icon {
 				flicked.icon = Some(icon);
@@ -931,7 +948,7 @@ impl Looker {
 			look = Some(flicked);
 		}
 		Looked {
-			look: look.map_or_else(|| app.clone(), Arc::new),
+			look: look.map_or(EvaluatedLook::Base(app), |look| EvaluatedLook::Animated(Box::new(look))),
 			pixel,
 			timing: Timing {
 				t0,

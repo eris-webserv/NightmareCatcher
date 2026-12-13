@@ -1,5 +1,25 @@
 use egui::{Color32, RichText};
 
+pub const EXPIRY_WINDOW_SIZE: [f32; 2] = [460.0, 132.0];
+
+pub fn startup_error(ui: &mut egui::Ui, heading: &str, message: &str) {
+    egui::CentralPanel::default()
+        .frame(egui::Frame::central_panel(ui.style()).inner_margin(egui::Margin { left: 8, right: 8, top: 8, bottom: 0 }))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(26.0, 24.0), egui::Sense::hover());
+                ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "×", egui::FontId::proportional(44.0), Color32::from_rgb(220, 65, 65));
+                ui.heading(RichText::new(heading).color(Color32::WHITE));
+            });
+            ui.add_space(12.0);
+            ui.label(message);
+            ui.add_space(12.0);
+            if ui.button("OK").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        });
+}
+
 pub const BLUE: [Color32; 2] = [Color32::from_rgb(35, 105, 190), Color32::WHITE];
 pub const GREEN: [Color32; 2] = [Color32::from_rgb(38, 140, 76), Color32::WHITE];
 pub const YELLOW: [Color32; 2] = [Color32::from_rgb(240, 194, 48), Color32::from_rgb(30, 25, 12)];

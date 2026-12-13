@@ -254,10 +254,11 @@ fn next_setting(value: &str) -> Option<usize> {
 }
 
 // winset text with Dream Seeker's conditionals: "a.b=true ? x.y=1 z.w=2 : x.y=0".
-// each setting applies before the next test reads, like stock
-pub fn run_winset(text: &str, url: bool, current: &dyn Fn(&str) -> String, apply: &mut dyn FnMut(String, String)) {
+// Commit pending settings before a conditional reads them.
+pub fn run_winset(assignments: Vec<Assign>, current: impl Fn(&str) -> String, mut apply: impl FnMut(Vec<(String, String)>)) {
 	let (mut depth, mut skip) = (0u8, false);
-	for a in assignments(text, url) {
+	let mut pending = Vec::new();
+	for a in assignments {
 		if depth != 0 {
 			let was = skip;
 			if a.then != ' ' {
@@ -274,12 +275,14 @@ pub fn run_winset(text: &str, url: bool, current: &dyn Fn(&str) -> String, apply
 			}
 		}
 		if a.then == '?' && !a.key.is_empty() {
+			if !pending.is_empty() { apply(std::mem::take(&mut pending)); }
 			let equal = current(&a.key) == a.value;
 			(depth, skip) = (1, equal == a.unequal);
 			continue;
 		}
-		apply(a.key, a.value);
+		pending.push((a.key, a.value));
 	}
+	if !pending.is_empty() { apply(pending); }
 }
 
 impl Skin {
@@ -1110,9 +1113,8 @@ window "inputbuttons"
 				let (id, prop) = key.rsplit_once('.').unwrap_or_default();
 				skin.borrow().find(id).and_then(|c| c.get(prop)).unwrap_or_default().to_owned()
 			};
-			run_winset(&script, false, &current, &mut |key, value| {
-				let (id, prop) = key.rsplit_once('.').unwrap_or_default();
-				skin.borrow_mut().winset(id, vec![(prop.to_owned(), value)]);
+			run_winset(assignments(&script, false), current, |pairs| {
+				skin.borrow_mut().winset("", pairs);
 			});
 		};
 		let state = || {
@@ -1133,7 +1135,7 @@ window "inputbuttons"
 	fn unquoted_values_run_to_the_semicolon_outside_conditionals() {
 		let run = |text: &str, url: bool| {
 			let mut out = Vec::new();
-			run_winset(text, url, &|_| "true".into(), &mut |k, v| out.push((k, v)));
+			run_winset(assignments(text, url), |_| "true".into(), |pairs| out.extend(pairs));
 			out
 		};
 		let pairs = |list: &[(&str, &str)]| list.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<Vec<_>>();
@@ -1142,6 +1144,24 @@ window "inputbuttons"
 		assert_eq!(run("a.b=true c.d=0,30", false), pairs(&[("a.b", "true"), ("c.d", "0,30")]));
 		assert_eq!(run("input.focus=true ; input.text=t", true), pairs(&[("input.focus", "true"), ("input.text", "t")]));
 		assert_eq!(run("t.is-checked=true ? g.text=On x.y=1 : g.text=Off", false), pairs(&[("g.text", "On"), ("x.y", "1")]));
+	}
+
+	#[test]
+	fn winset_batches_geometry_and_visibility_before_the_next_test() {
+		let batches = std::cell::RefCell::<Vec<Vec<(String, String)>>>::default();
+		run_winset(
+			assignments("size=184x52;pos=422,62;is-visible=true;is-visible=true ? focus=true", true),
+			|key| {
+				let batches = batches.borrow();
+				assert_eq!(batches.len(), 1);
+				batches[0].iter().find(|(k, _)| k == key).unwrap().1.clone()
+			},
+			|pairs| batches.borrow_mut().push(pairs),
+		);
+		assert_eq!(batches.into_inner(), [
+			vec![("size".into(), "184x52".into()), ("pos".into(), "422,62".into()), ("is-visible".into(), "true".into())],
+			vec![("focus".into(), "true".into())],
+		]);
 	}
 
 	// Monkestation's menu block, then the winsets its initialize_menus runs for the Admin menu and for Help's position

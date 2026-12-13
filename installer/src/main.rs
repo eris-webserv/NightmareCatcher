@@ -119,6 +119,9 @@ impl Installer {
     fn prepare(&mut self, skip: bool) {
         let Ok(bundle) = &self.bundle else { return; };
         self.warnings.clear();
+        if let Some(expires) = bundle.client_build.as_ref().and_then(|build| build.expires) {
+            self.warnings.push_back(warnings::Warning::NotTester(expires));
+        }
         if !skip {
             if bundle.variation == Variation::Reference { self.warnings.push_back(warnings::Warning::Reference); }
             if bundle.debug { self.warnings.push_back(warnings::Warning::Debug); }
@@ -301,7 +304,7 @@ impl eframe::App for Installer {
                 ui.add_space(4.0);
                 ui.label("(You won't get this popup again.)");
                 ui.add_space(4.0);
-                ui.small("(Holding Shift when installing will skip all popups apart from required ones such as fonts.)");
+                ui.small("(Holding Shift when installing skips only optional warnings.)");
                 ui.horizontal(|ui| {
                     if ui.button("Open Hub").clicked() {
                         match install::open_hub(&root) {

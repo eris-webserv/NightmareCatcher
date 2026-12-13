@@ -1,7 +1,7 @@
 use std::{
 	sync::{Arc, mpsc},
 	thread,
-	time::{Duration, SystemTime, UNIX_EPOCH},
+	time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use eframe::{
@@ -33,7 +33,7 @@ pub enum Feed {
 	Decoded(u32, IconSlot),
 	Style(String),
 	Open { key: Arc<str>, map: Option<Arc<str>>, slot: Arc<Mutex<Option<Job>>> },
-	Frame(Arc<str>, u32),
+	Frame(Arc<str>),
 	Cursor(u32),
 	Measure { text: String, style: String, width: u16, id: u32 },
 	#[cfg(feature = "debug")]
@@ -86,8 +86,7 @@ pub struct Map {
 	main: String,
 	pub cursors: Arc<Mutex<FastMap<u32, Cursor>>>,
 	css: String,
-	pub cap: u32,
-	pub fresh: Arc<crate::pacing::Signal>,
+	pub ui_work: Duration,
 }
 
 #[derive(Default)]
@@ -102,7 +101,6 @@ struct Pane {
 	frame: Option<Duration>,
 	asked: bool,
 	live: bool,
-	early: Option<Job>,
 }
 
 pub fn key(control: &crate::skin::Control) -> String {
@@ -171,7 +169,6 @@ pub fn start(world: mpsc::Sender<Input>, ctx: egui::Context, srgb: bool, device:
 		slots: FastMap::default(),
 		decoding: FastMap::default(),
 		arrivals: 0,
-		cap: 0,
 		starved: false,
 		asked: FastSet::default(),
 		outs: FastMap::default(),
@@ -188,45 +185,27 @@ pub fn start(world: mpsc::Sender<Input>, ctx: egui::Context, srgb: bool, device:
 		ctx: ctx.clone(),
 	};
 	let cursors = render.cursors.clone();
-	let fresh = Arc::new(crate::pacing::Signal::default());
-	let shown = fresh.clone();
 	thread::Builder::new()
 		.name("nc-render".into())
 		.spawn(move || {
-			use crate::pacing::SPIN;
 			nc_tracy::thread!("nc-render");
-			let mut clock = crate::pacing::Clock::default();
 			let mut wanted = FastSet::default();
 			let mut later: Vec<(std::time::Instant, Arc<str>)> = Vec::new();
 			let mut starved_until: Option<std::time::Instant> = None;
 			loop {
 				let now = std::time::Instant::now();
-				let first = if let Some(until) = starved_until {
-					let left = until.saturating_duration_since(now);
-					if left.is_zero() {
-						None
-					} else {
-						match rx.recv_timeout(left) {
-							Ok(feed) => Some(feed),
-							Err(mpsc::RecvTimeoutError::Timeout) => None,
-							Err(mpsc::RecvTimeoutError::Disconnected) => return,
-						}
-					}
-				} else {
-					// idle until a pane wants a frame, then only until that frame is due
-					let wait = if wanted.is_empty() { later.iter().map(|(at, _)| at.saturating_duration_since(now)).min() } else { Some(clock.left()) };
-					match wait {
-						None => match rx.recv() {
-							Ok(feed) => Some(feed),
-							Err(_) => return,
-						},
-						Some(left) if left > SPIN => match rx.recv_timeout(left - SPIN) {
-							Ok(feed) => Some(feed),
-							Err(mpsc::RecvTimeoutError::Timeout) => None,
-							Err(mpsc::RecvTimeoutError::Disconnected) => return,
-						},
-						Some(_) => None,
-					}
+				let deadline = starved_until.or_else(|| later.iter().map(|(at, _)| *at).min());
+				let first = match deadline {
+					None => match rx.recv() {
+						Ok(feed) => Some(feed),
+						Err(_) => return,
+					},
+					Some(at) if at <= now => None,
+					Some(at) => match rx.recv_timeout(at - now) {
+						Ok(feed) => Some(feed),
+						Err(mpsc::RecvTimeoutError::Timeout) => None,
+						Err(mpsc::RecvTimeoutError::Disconnected) => return,
+					},
 				};
 				{
 					nc_tracy::zone!("render worker batch");
@@ -247,13 +226,10 @@ pub fn start(world: mpsc::Sender<Input>, ctx: egui::Context, srgb: bool, device:
 						continue;
 					}
 					starved_until = None;
-				} else if !wanted.is_empty() && clock.left() <= SPIN {
-					clock.tick(render.cap);
-				} else if !wanted.is_empty() || later.iter().all(|(at, _)| *at > now) {
+				} else if wanted.is_empty() && later.iter().all(|(at, _)| *at > now) {
 					continue;
 				}
 				later.retain(|(at, key)| *at > now || { wanted.insert(key.clone()); false });
-				let mut made_any = false;
 				for key in std::mem::take(&mut wanted) {
 					let started = std::time::Instant::now();
 					let Some(mut made) = render.frame(&key) else {
@@ -270,11 +246,6 @@ pub fn start(world: mpsc::Sender<Input>, ctx: egui::Context, srgb: bool, device:
 					let Some(out) = render.outs.get(&key) else { continue };
 					*out.slot.lock() = Some(made);
 					nc_tracy::frame!("map");
-					made_any = true;
-				}
-				if made_any {
-					shown.raise();
-					ctx.request_repaint();
 				}
 				if !wanted.is_empty() {
 					starved_until = Some(std::time::Instant::now() + STARVED);
@@ -282,7 +253,7 @@ pub fn start(world: mpsc::Sender<Input>, ctx: egui::Context, srgb: bool, device:
 			}
 		})
 		.expect("render thread starts");
-	Map { feed, panes: FastMap::default(), main: String::new(), cursors, css: String::new(), cap: 0, fresh }
+	Map { feed, panes: FastMap::default(), main: String::new(), cursors, css: String::new(), ui_work: Duration::ZERO }
 }
 
 // its icon decoders hold the feed, so the render thread never sees it close
@@ -336,7 +307,6 @@ struct Render {
 	slots: FastMap<u32, IconSlot>,
 	decoding: FastMap<u32, u64>,
 	arrivals: u64,
-	cap: u32,
 	starved: bool,
 	asked: FastSet<u32>,
 	outs: FastMap<Arc<str>, Out>,
@@ -418,10 +388,7 @@ impl Render {
 			Feed::Open { key, map, slot } => {
 				self.outs.insert(key, Out { map, slot, gpu: None, stream: self.device.as_ref().map(|device| device.work.stream(3)), last: None, atlas: Atlas::default(), list: None, built: 0, sight: None, screen_layout: None, canvas_extra: [0; 2] });
 			}
-			Feed::Frame(key, cap) => {
-				self.cap = cap;
-				return Some(key);
-			}
+			Feed::Frame(key) => return Some(key),
 			Feed::Cursor(app) => {
 				self.cursor_want.insert(app);
 			}
@@ -619,7 +586,8 @@ impl Render {
 				encoder.finish()
 			});
 			nc_tracy::zone!("map publish");
-			out.stream.as_ref().expect("GPU stream").publish(permit.expect("reserved frame"), buffers, &self.ctx);
+			// The completed job schedules the repaint, not its GPU packet.
+			out.stream.as_ref().expect("GPU stream").enqueue(permit.expect("reserved frame"), buffers);
 			gpu.output()
 		});
 		if !same {
@@ -787,8 +755,8 @@ fn pane_camera(layout: Option<[i32; 4]>, tile: f32) -> Option<ViewBox> {
 
 struct Callback {
 	key: Arc<str>,
-	out: Arc<Output>,
 	blit: BlitParams,
+	out: Arc<Output>,
 }
 
 impl CallbackTrait for Callback {
@@ -805,8 +773,8 @@ impl CallbackTrait for Callback {
 			blits.device.flush();
 			let format = blits.format;
 			let blitter = blits.by.entry(self.key.clone()).or_insert_with(|| Blitter::new(device, format));
-			blitter.prepare(device, queue, &self.blit, &self.out.view);
 			let out = self.out.clone();
+			blitter.prepare(device, queue, &self.blit, &out.view);
 			encoder.on_submitted_work_done(move || drop(out));
 		}
 		Vec::new()
@@ -863,11 +831,10 @@ impl Pane {
 	}
 
 	// the other maps' lines go under the main one, so their build cost adds up in one place
-	fn fps(&self, ui: &egui::Ui, others: &[(&str, &Pane)]) {
-		let Some(drawn) = self.drawn else { return };
+	fn fps_text(&self, others: &[(&str, &Pane)], ui_work: Duration) -> String {
 		let ms = |d: Duration| d.as_secs_f32() * 1000.0;
 		let frame = |pane: &Pane| pane.frame.map_or_else(|| "--".to_owned(), |d| format!("{:.2}", ms(d)));
-		let mut text = format!("{} fps   build {:.2} ms   ui {:.2} ms   frame {} ms", self.rate(), ms(self.built), ui.input(|i| i.unstable_dt) * 1000.0, frame(self));
+		let mut text = format!("{} fps   build {:.2} ms   ui {:.2} ms   frame {} ms", self.rate(), ms(self.built), ms(ui_work), frame(self));
 		let width = others.iter().map(|(name, _)| name.len()).max().unwrap_or(0);
 		for (name, pane) in others {
 			text += &format!("\n{name:<width$}   {} fps   build {:.2} ms   frame {} ms", pane.rate(), ms(pane.built), frame(pane));
@@ -876,12 +843,7 @@ impl Pane {
 			let total = self.built + others.iter().map(|(_, p)| p.built).sum::<Duration>();
 			text += &format!("\n{:<width$}   total build {:.2} ms", "", ms(total));
 		}
-		let font = egui::FontId::monospace(12.0);
-		let at = drawn.left_top() + egui::vec2(6.0, 6.0);
-		let painter = ui.painter().with_clip_rect(drawn);
-		let galley = painter.layout_no_wrap(text, font, egui::Color32::WHITE);
-		painter.rect_filled(egui::Rect::from_min_size(at, galley.size()).expand(3.0), 2.0, egui::Color32::from_black_alpha(160));
-		painter.galley(at, galley, egui::Color32::WHITE);
+		text
 	}
 
 }
@@ -897,18 +859,39 @@ impl Map {
 
 	pub fn fps(&self, key: &str, ui: &egui::Ui) {
 		let Some(main) = self.panes.get(key) else { return };
+		let Some(rect) = main.drawn else { return };
 		let others: Vec<(&str, &Pane)> = self.panes.iter().filter(|(k, p)| *k != key && p.fresh()).map(|(k, p)| (k.as_str(), p)).collect();
-		main.fps(ui, &others);
+		let text = main.fps_text(&others, self.ui_work);
+		let painter = ui.painter().with_clip_rect(rect);
+		let at = rect.left_top() + egui::vec2(6.0, 6.0);
+		let galley = painter.layout_no_wrap(text, egui::FontId::monospace(12.0), egui::Color32::WHITE);
+		painter.rect_filled(Rect::from_min_size(at, galley.size()).expand(3.0), 2.0, egui::Color32::from_black_alpha(160));
+		painter.galley(at, galley, egui::Color32::WHITE);
 	}
 
-	// picks finished frames up before the UI does anything else, so the next one renders alongside it
-	pub fn order(&mut self) {
+	pub fn begin_layout(&mut self) {
+		for pane in self.panes.values_mut() { pane.live = false; }
+	}
+
+	pub fn advance(&mut self, now: Instant) {
 		for (key, pane) in &mut self.panes {
-			if !std::mem::take(&mut pane.live) { continue; }
-			pane.early = pane.job.lock().take();
-			if pane.early.is_some() {
-				let _ = self.feed.send(Feed::Frame(Arc::from(key.as_str()), self.cap));
+			if !pane.live { continue; }
+			let Some(job) = pane.job.lock().take() else { continue };
+			let _ = self.feed.send(Feed::Frame(Arc::from(key.as_str())));
+			let main = *key == self.main;
+			nc_tracy::plot!("map job accepted", u32::from(main));
+			#[cfg(feature = "tracy")]
+			if main { nc_tracy::plot!("map completed job age ms", job.ready.elapsed().as_secs_f64() * 1000.0); }
+			pane.blit = Some(job.blit);
+			pane.out = job.out.or(pane.out.take());
+			pane.view = job.view;
+			pane.built = job.built;
+			pane.frame = pane.shown.back().map(|last| now - *last);
+			if main && let Some(_interval) = pane.frame {
+				nc_tracy::plot!("map frame interval ms", _interval.as_secs_f64() * 1000.0);
 			}
+			pane.shown.push_back(now);
+			while pane.shown.front().is_some_and(|t| now - *t > Duration::from_secs(1)) { pane.shown.pop_front(); }
 		}
 	}
 
@@ -941,35 +924,12 @@ impl Map {
 		let ppp = ui.ctx().pixels_per_point();
 		let zoom = control.get("zoom").and_then(|z| z.parse::<f32>().ok()).filter(|z| z.is_finite() && *z > 0.0);
 		let letterbox = control.get("letterbox").is_none_or(|v| matches!(v, "true" | "1"));
-		let now = std::time::Instant::now();
 		pane.live = true;
-		// one frame on order at a time: the render thread paces them, and each arrival repaints the UI
-		let job = pane.early.take().or_else(|| {
-			let job = pane.job.lock().take();
-			if job.is_some() || !pane.asked {
-				pane.asked = true;
-				let _ = self.feed.send(Feed::Frame(Arc::from(key.as_str()), self.cap));
-			}
-			job
-		});
-		if main { nc_tracy::plot!("map job accepted", u32::from(job.is_some())); }
-		if let Some(job) = job {
-			#[cfg(feature = "tracy")]
-			if main { nc_tracy::plot!("map completed job age ms", job.ready.elapsed().as_secs_f64() * 1000.0); }
-			pane.blit = Some(job.blit);
-			pane.out = job.out.or(pane.out.take());
-			pane.view = job.view;
-			pane.built = job.built;
-			pane.frame = pane.shown.back().map(|last| now - *last);
-			if main && let Some(_interval) = pane.frame {
-				nc_tracy::plot!("map frame interval ms", _interval.as_secs_f64() * 1000.0);
-			}
-			pane.shown.push_back(now);
-			while pane.shown.front().is_some_and(|t| now - *t > Duration::from_secs(1)) {
-				pane.shown.pop_front();
-			}
+		if !pane.asked {
+			pane.asked = true;
+			let _ = self.feed.send(Feed::Frame(Arc::from(key.as_str())));
 		}
-		let (Some(blit), Some(out)) = (pane.blit, pane.out.clone()) else { return };
+		let Some(blit) = pane.blit else { return };
 		let natural = egui::Vec2::from(blit.size);
 		let size = match zoom {
 			Some(zoom) => natural * zoom / ppp,
@@ -978,7 +938,8 @@ impl Map {
 		};
 		let shown = Rect::from_min_size(((rect.center() - size / 2.0) * ppp).round() / ppp, size);
 		pane.drawn = Some(shown);
-		let callback = egui_wgpu::Callback::new_paint_callback(shown, Callback { key: Arc::from(key.as_str()), out, blit });
+		let Some(out) = pane.out.clone() else { return };
+		let callback = egui_wgpu::Callback::new_paint_callback(shown, Callback { key: Arc::from(key.as_str()), blit, out });
 		ui.painter().with_clip_rect(rect).add(callback);
 	}
 }

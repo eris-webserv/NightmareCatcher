@@ -33,7 +33,7 @@
 // by hand. See the translator.README.txt file in the tools directory for
 // more information.
 //
-// $hash=ce3cf27979e4506d612a18faf07dd26a41f2e9f9$
+// $hash=ab6d81e578601504d5fa2afc18f2ebee69c40197$
 //
 
 #ifndef CEF_INCLUDE_CAPI_VIEWS_CEF_WINDOW_DELEGATE_CAPI_H_
@@ -289,7 +289,7 @@ typedef struct _cef_window_delegate_t {
       struct _cef_window_delegate_t *self, struct _cef_window_t *window,
       struct _cef_linux_window_properties_t *properties);
 
-#if CEF_API_ADDED(CEF_NEXT)
+#if CEF_API_ADDED(15800)
   ///
   /// Called after all other controls in the window have had a chance to handle
   /// the event. |event| contains the resolved platform-independent keyboard
@@ -297,7 +297,7 @@ typedef struct _cef_window_delegate_t {
   /// OnKeyEvent before default handling.
   ///
   /// On macOS, native Views text interpretation may consume a printable keydown
-  /// and deliver CEF_KEYEVENT_CHAR instead. CEF_KEYEVENT_KEYUP can still
+  /// and deliver CEF_KEY_EVENT_CHAR instead. CEF_KEY_EVENT_KEYUP can still
   /// follow, so do not assume that every keyup has a corresponding keydown
   /// callback. This applies to input routed through native Views controls;
   /// BrowserView input follows the browser keyboard event dispatch path.

@@ -9,7 +9,7 @@
 // implementations. See the translator.README.txt file in the tools directory
 // for more information.
 //
-// $hash=f64fca9494859702d825d8aa672b6b38cb3e94cf$
+// $hash=8bc799eccf04ea4e962d3e7037a9c1c70ccd7139$
 //
 
 #include "libcef_dll/cpptoc/input_handler_cpptoc.h"
@@ -17,7 +17,7 @@
 #include "libcef_dll/shutdown_checker.h"
 #include "libcef_dll/template_util.h"
 
-#if CEF_API_ADDED(CEF_NEXT)
+#if CEF_API_ADDED(15800)
 
 namespace {
 
@@ -148,6 +148,86 @@ int CEF_CALLBACK input_handler_on_keyboard_event(
   return _retval;
 }
 
+int CEF_CALLBACK input_handler_on_pre_mouse_event(
+    struct _cef_input_handler_t *self, struct _cef_browser_t *browser,
+    const struct _cef_mouse_input_event_t *event) {
+  shutdown_checker::AssertNotShutdown();
+
+  // AUTO-GENERATED CONTENT - DELETE THIS COMMENT BEFORE MODIFYING
+
+  DCHECK(self);
+  if (!self) {
+    return 0;
+  }
+  // Verify param: browser; type: refptr_diff
+  DCHECK(browser);
+  if (!browser) {
+    return 0;
+  }
+  // Verify param: event; type: struct_byref_const
+  DCHECK(event);
+  if (!event) {
+    return 0;
+  }
+  if (!template_util::has_valid_size(event)) {
+    DCHECK(false) << "invalid event->[base.]size";
+    return 0;
+  }
+
+  // Translate param: event; type: struct_byref_const
+  CefMouseInputEvent eventObj;
+  if (event) {
+    eventObj.Set(*event, false);
+  }
+
+  // Execute
+  bool _retval = CefInputHandlerCppToC::Get(self)->OnPreMouseEvent(
+      CefBrowserCToCpp_Wrap(browser), eventObj);
+
+  // Return type: bool
+  return _retval;
+}
+
+int CEF_CALLBACK input_handler_on_pre_gesture_event(
+    struct _cef_input_handler_t *self, struct _cef_browser_t *browser,
+    const struct _cef_gesture_input_event_t *event) {
+  shutdown_checker::AssertNotShutdown();
+
+  // AUTO-GENERATED CONTENT - DELETE THIS COMMENT BEFORE MODIFYING
+
+  DCHECK(self);
+  if (!self) {
+    return 0;
+  }
+  // Verify param: browser; type: refptr_diff
+  DCHECK(browser);
+  if (!browser) {
+    return 0;
+  }
+  // Verify param: event; type: struct_byref_const
+  DCHECK(event);
+  if (!event) {
+    return 0;
+  }
+  if (!template_util::has_valid_size(event)) {
+    DCHECK(false) << "invalid event->[base.]size";
+    return 0;
+  }
+
+  // Translate param: event; type: struct_byref_const
+  CefGestureInputEvent eventObj;
+  if (event) {
+    eventObj.Set(*event, false);
+  }
+
+  // Execute
+  bool _retval = CefInputHandlerCppToC::Get(self)->OnPreGestureEvent(
+      CefBrowserCToCpp_Wrap(browser), eventObj);
+
+  // Return type: bool
+  return _retval;
+}
+
 } // namespace
 
 // CONSTRUCTOR - Do not edit by hand.
@@ -155,6 +235,8 @@ int CEF_CALLBACK input_handler_on_keyboard_event(
 CefInputHandlerCppToC::CefInputHandlerCppToC() {
   GetStruct()->on_pre_keyboard_event = input_handler_on_pre_keyboard_event;
   GetStruct()->on_keyboard_event = input_handler_on_keyboard_event;
+  GetStruct()->on_pre_mouse_event = input_handler_on_pre_mouse_event;
+  GetStruct()->on_pre_gesture_event = input_handler_on_pre_gesture_event;
 }
 
 // DESTRUCTOR - Do not edit by hand.
@@ -178,4 +260,4 @@ CefWrapperType CefCppToCRefCounted<CefInputHandlerCppToC, CefInputHandler,
                                    cef_input_handler_t>::kWrapperType =
     WT_INPUT_HANDLER;
 
-#endif // CEF_API_ADDED(CEF_NEXT)
+#endif // CEF_API_ADDED(15800)

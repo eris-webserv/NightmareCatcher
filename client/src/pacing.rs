@@ -1,62 +1,70 @@
 use std::time::{Duration, Instant};
 
-use parking_lot::{Condvar, Mutex};
-
-pub const SPIN: Duration = Duration::from_micros(500);
-
-// the render thread's beat: one frame per period, on a fixed timeline so late frames don't drag the rest
 #[derive(Default)]
-pub struct Clock {
+pub struct Delivery {
+	cap: u32,
 	due: Option<Instant>,
 }
 
-impl Clock {
-	pub fn left(&self) -> Duration {
-		self.due.map_or(Duration::ZERO, |due| due.saturating_duration_since(Instant::now()))
-	}
-
-	// call once `left` is within SPIN; sleeping any closer than that overshoots
-	pub fn tick(&mut self, cap: u32) {
-		let Some(due) = self.due.take() else { return self.due = (cap > 0).then(|| Instant::now() + Duration::from_secs(1) / cap) };
-		while Instant::now() < due { std::hint::spin_loop(); }
-		if cap == 0 { return; }
-		let (now, period) = (Instant::now(), Duration::from_secs(1) / cap);
-		self.due = Some(if now > due + period / 2 { now + period } else { due + period });
-	}
-}
-
-#[derive(Default)]
-pub struct Signal(Mutex<bool>, Condvar);
-
-impl Signal {
-	pub fn raise(&self) {
-		*self.0.lock() = true;
-		self.1.notify_one();
-	}
-
-	fn take(&self, until: Instant) {
-		let mut up = self.0.lock();
-		while !*up && !self.1.wait_until(&mut up, until).timed_out() {}
-		*up = false;
-	}
-}
-
-const IDLE: Duration = Duration::from_millis(16);
-
-// without vsync nothing holds the UI back, so it waits for the map frame it is about to show
-#[derive(Default)]
-pub struct Pacer {
-	last: Option<Instant>,
-}
-
-impl Pacer {
-	pub fn wait(&mut self, cap: u32, fresh: Option<&Signal>) {
-		let Some(fresh) = fresh else { return self.last = None };
-		if let Some(last) = self.last {
-			nc_tracy::zone!("frame pacing wait");
-			// half a period of slack, or render jitter would sneak a stale frame in before every fresh one
-			fresh.take(last + if cap > 0 { Duration::from_secs(1) / cap * 3 / 2 } else { IDLE });
+impl Delivery {
+	pub fn wait(&mut self, cap: u32, now: Instant) -> Duration {
+		if self.cap != cap {
+			*self = Self { cap, due: None };
 		}
-		self.last = Some(Instant::now());
+		self.due.map_or(Duration::ZERO, |due| due.saturating_duration_since(now))
+	}
+
+	pub fn shown(&mut self, now: Instant) {
+		if self.cap == 0 { return; }
+		let period = Duration::from_secs(1) / self.cap;
+		let late = self.due.map_or(Duration::ZERO, |due| now.saturating_duration_since(due));
+		// Keep the original beat, skipping deadlines that have already passed.
+		let offset = Duration::from_nanos((late.as_nanos() % period.as_nanos()) as u64);
+		self.due = Some(now + (period - offset));
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn early_completion_waits_for_the_deadline_without_consuming_it() {
+		let mut delivery = Delivery::default();
+		let start = Instant::now();
+		let period = Duration::from_millis(10);
+		assert!(delivery.wait(100, start).is_zero());
+		delivery.shown(start);
+		assert_eq!(delivery.wait(100, start + Duration::from_millis(2)), Duration::from_millis(8));
+		assert_eq!(delivery.wait(100, start + Duration::from_millis(7)), Duration::from_millis(3));
+		assert!(delivery.wait(100, start + period).is_zero());
+		delivery.shown(start + period);
+		assert_eq!(delivery.wait(100, start + period), period);
+	}
+
+	#[test]
+	fn late_completion_shows_now_and_skips_missed_ticks() {
+		let mut delivery = Delivery::default();
+		let start = Instant::now();
+		delivery.wait(100, start);
+		delivery.shown(start);
+		let late = start + Duration::from_millis(37);
+		assert!(delivery.wait(100, late).is_zero());
+		delivery.shown(late);
+		assert_eq!(delivery.wait(100, late), Duration::from_millis(3));
+	}
+
+	#[test]
+	fn changing_the_cap_discards_the_previous_deadline() {
+		let mut delivery = Delivery::default();
+		let start = Instant::now();
+		delivery.wait(100, start);
+		delivery.shown(start);
+		assert!(delivery.wait(0, start).is_zero());
+		delivery.shown(start);
+		assert!(delivery.wait(0, start).is_zero());
+		assert!(delivery.wait(50, start).is_zero());
+		delivery.shown(start);
+		assert_eq!(delivery.wait(50, start), Duration::from_millis(20));
 	}
 }

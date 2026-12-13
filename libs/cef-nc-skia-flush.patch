@@ -1,0 +1,25 @@
+diff --git a/components/viz/service/display_embedder/skia_output_surface_impl_on_gpu.cc b/components/viz/service/display_embedder/skia_output_surface_impl_on_gpu.cc
+index f87ec81c04..20f3b89bba 100644
+--- a/components/viz/service/display_embedder/skia_output_surface_impl_on_gpu.cc
++++ b/components/viz/service/display_embedder/skia_output_surface_impl_on_gpu.cc
+@@ -1176,8 +1176,18 @@ bool SkiaOutputSurfaceImplOnGpu::FlushSurface(
+     GrFlushInfo flush_info;
+     flush_info.fNumSemaphores = end_semaphores.size();
+     flush_info.fSignalSemaphores = end_semaphores.data();
+-    flush_info.fFinishedProc = ganesh_finished_proc;
+-    flush_info.fFinishedContext = finished_context;
++    // Chain the finished proc through the cleanup context so the Vulkan fence
++    // helper can add its own task to the same flush.
++    if (ganesh_finished_proc) {
++      gpu::AddCleanupTaskForSkiaFlush(
++          base::BindOnce(
++              [](GrGpuFinishedProc proc, uintptr_t context) {
++                proc(reinterpret_cast<GrGpuFinishedContext>(context));
++              },
++              ganesh_finished_proc,
++              reinterpret_cast<uintptr_t>(finished_context)),
++          &flush_info);
++    }
+     gpu::AddVulkanCleanupTaskForSkiaFlush(vulkan_context_provider_,
+                                           &flush_info);
+     GrSemaphoresSubmitted flush_result =

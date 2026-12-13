@@ -33,7 +33,7 @@
 // by hand. See the translator.README.txt file in the tools directory for
 // more information.
 //
-// $hash=9eaa5e72c75684d9b83781bd286bea4f6fc4c605$
+// $hash=f11ffdab9674dc1f7874a94c39a408eb32c374b3$
 //
 
 #ifndef CEF_INCLUDE_CAPI_TEST_CEF_TEST_HELPERS_CAPI_H_
@@ -58,7 +58,7 @@
 extern "C" {
 #endif
 
-#if CEF_API_ADDED(CEF_NEXT)
+#if CEF_API_ADDED(15800)
 
 ///
 /// Receives a browser-window capture on the browser process UI thread.
@@ -81,7 +81,7 @@ typedef struct _cef_capture_browser_window_callback_t {
       struct _cef_image_t *image);
 } cef_capture_browser_window_callback_t;
 
-#endif // CEF_API_ADDED(CEF_NEXT)
+#endif // CEF_API_ADDED(15800)
 
 ///
 /// Execute JavaScript with a user gesture to trigger functionality like
@@ -106,7 +106,7 @@ CEF_EXPORT void cef_set_data_directory_for_tests(const cef_string_t *dir);
 CEF_EXPORT int
 cef_is_feature_enabled_for_tests(const cef_string_t *feature_name);
 
-#if CEF_API_ADDED(CEF_NEXT)
+#if CEF_API_ADDED(15800)
 ///
 /// Capture the window containing |browser|, including other views in the same
 /// window. Supports Chrome style and Views-hosted Alloy style. If |native| is
@@ -127,7 +127,7 @@ CEF_EXPORT void cef_capture_browser_window_for_tests(
     cef_capture_browser_window_callback_t *callback);
 #endif
 
-#if CEF_API_ADDED(CEF_NEXT)
+#if CEF_API_ADDED(15800)
 ///
 /// Send a left mouse click to the center of the identified target. If |is_menu|
 /// is true (1), |target_id| is a command ID in the open Views menu owned by

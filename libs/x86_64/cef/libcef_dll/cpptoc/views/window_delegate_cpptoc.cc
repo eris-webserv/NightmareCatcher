@@ -9,7 +9,7 @@
 // implementations. See the translator.README.txt file in the tools directory
 // for more information.
 //
-// $hash=e9bb86e4a4119550d0ff84d1a68d51aa4c68207e$
+// $hash=79d37098becf587284c97095dcb60eeb5d58b076$
 //
 
 #include "libcef_dll/cpptoc/views/window_delegate_cpptoc.h"
@@ -506,7 +506,7 @@ window_delegate_on_accelerator(struct _cef_window_delegate_t *self,
   return _retval;
 }
 
-#if CEF_API_ADDED(CEF_NEXT)
+#if CEF_API_ADDED(15800)
 int CEF_CALLBACK window_delegate_on_keyboard_event(
     struct _cef_window_delegate_t *self, struct _cef_window_t *window,
     const struct _cef_keyboard_input_event_t *event) {
@@ -546,7 +546,7 @@ int CEF_CALLBACK window_delegate_on_keyboard_event(
   // Return type: bool
   return _retval;
 }
-#endif // CEF_API_ADDED(CEF_NEXT)
+#endif // CEF_API_ADDED(15800)
 
 int CEF_CALLBACK window_delegate_on_key_event(
     struct _cef_window_delegate_t *self, struct _cef_window_t *window,
@@ -972,7 +972,7 @@ CefWindowDelegateCppToC::CefWindowDelegateCppToC() {
       window_delegate_get_window_runtime_style;
   GetStruct()->get_linux_window_properties =
       window_delegate_get_linux_window_properties;
-#if CEF_API_ADDED(CEF_NEXT)
+#if CEF_API_ADDED(15800)
   GetStruct()->on_keyboard_event = window_delegate_on_keyboard_event;
 #endif
   GetStruct()->base.base.get_preferred_size =

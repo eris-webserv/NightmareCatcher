@@ -9,7 +9,7 @@
 // implementations. See the translator.README.txt file in the tools directory
 // for more information.
 //
-// $hash=1fcf16dc337c1ec7df6698fe54f1c3997b740dc0$
+// $hash=b92a0ef6803e78ade7701f3debc484755f55a06d$
 //
 
 #include "libcef_dll/ctocpp/browser_host_ctocpp.h"
@@ -1342,7 +1342,7 @@ void CefBrowserHostCToCpp::SetAxViewportCollapse(bool enabled) {
 }
 #endif // CEF_API_ADDED(CEF_EXPERIMENTAL)
 
-#if CEF_API_ADDED(CEF_NEXT)
+#if CEF_API_ADDED(15800)
 NO_SANITIZE("cfi-icall")
 void CefBrowserHostCToCpp::SendKeyboardEvent(
     const CefKeyboardInputEvent &event) {
@@ -1358,7 +1358,58 @@ void CefBrowserHostCToCpp::SendKeyboardEvent(
   // Execute
   _struct->send_keyboard_event(_struct, &event);
 }
-#endif // CEF_API_ADDED(CEF_NEXT)
+#endif // CEF_API_ADDED(15800)
+
+#if CEF_API_ADDED(15800)
+NO_SANITIZE("cfi-icall")
+void CefBrowserHostCToCpp::SendMouseEvent(const CefMouseInputEvent &event) {
+  shutdown_checker::AssertNotShutdown();
+
+  auto *_struct = GetStruct();
+  if (!_struct->send_mouse_event) {
+    return;
+  }
+
+  // AUTO-GENERATED CONTENT - DELETE THIS COMMENT BEFORE MODIFYING
+
+  // Execute
+  _struct->send_mouse_event(_struct, &event);
+}
+#endif // CEF_API_ADDED(15800)
+
+#if CEF_API_ADDED(15800)
+NO_SANITIZE("cfi-icall")
+void CefBrowserHostCToCpp::SendGestureEvent(const CefGestureInputEvent &event) {
+  shutdown_checker::AssertNotShutdown();
+
+  auto *_struct = GetStruct();
+  if (!_struct->send_gesture_event) {
+    return;
+  }
+
+  // AUTO-GENERATED CONTENT - DELETE THIS COMMENT BEFORE MODIFYING
+
+  // Execute
+  _struct->send_gesture_event(_struct, &event);
+}
+#endif // CEF_API_ADDED(15800)
+
+#if CEF_API_ADDED(15800)
+NO_SANITIZE("cfi-icall")
+void CefBrowserHostCToCpp::SendWheelEvent(const CefWheelInputEvent &event) {
+  shutdown_checker::AssertNotShutdown();
+
+  auto *_struct = GetStruct();
+  if (!_struct->send_wheel_event) {
+    return;
+  }
+
+  // AUTO-GENERATED CONTENT - DELETE THIS COMMENT BEFORE MODIFYING
+
+  // Execute
+  _struct->send_wheel_event(_struct, &event);
+}
+#endif // CEF_API_ADDED(15800)
 
 // CONSTRUCTOR - Do not edit by hand.
 

@@ -1,0 +1,16 @@
+diff --git a/cef/libcef/browser/osr/render_widget_host_view_osr.cc b/cef/libcef/browser/osr/render_widget_host_view_osr.cc
+--- a/cef/libcef/browser/osr/render_widget_host_view_osr.cc
++++ b/cef/libcef/browser/osr/render_widget_host_view_osr.cc
+@@ -119,6 +119,12 @@ class CefDelegatedFrameHostClient : public content::DelegatedFrameHostClient {
+     return view_->GetDeviceScaleFactor();
+   }
+ 
++  cc::DeadlinePolicy GetResizeDeadlinePolicy() const override {
++    // OSR has no native window to fill. Let Viz wait for the resized renderer
++    // surface instead of immediately capturing the fallback gutter.
++    return cc::DeadlinePolicy::UseDefaultDeadline();
++  }
++
+   viz::FrameEvictorClient::EvictIds CollectSurfaceIdsForEviction() override {
+     viz::FrameEvictorClient::EvictIds ids;
+     ids.embedded_ids =
