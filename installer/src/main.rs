@@ -326,7 +326,37 @@ impl eframe::App for Installer {
     }
 }
 
+fn install_local(archive: PathBuf, keep_old: bool) -> std::io::Result<()> {
+    let root = byold::default_install_dir()?;
+    let bytes = std::fs::read(archive)?;
+    let previous = if keep_old { Vec::new() } else { install::installed_versions(&root)? };
+    let installed = install::install(&bytes, &root, false, cfg!(windows), None, |_, _| {})?;
+    println!("Installed {} in {}", installed.manifest.build, root.display());
+    for version in previous {
+        if let Err(error) = install::delete_version(&root, &version.directory) {
+            eprintln!("Could not remove {}: {error}", version.directory);
+        }
+    }
+    Ok(())
+}
+
 fn main() -> eframe::Result {
+    // Only development builds without an embedded payload accept a local archive.
+    let mut args = std::env::args_os().skip(1);
+    if install::BUNDLE.is_empty() && args.next().is_some_and(|arg| arg == "--install-bundle") {
+        let archive = args.next().map(PathBuf::from);
+        let keep_old = match args.next() {
+            None => false,
+            Some(flag) if flag == "--keep-old" && args.next().is_none() => true,
+            _ => std::process::exit(2),
+        };
+        let Some(archive) = archive else { std::process::exit(2) };
+        if let Err(error) = install_local(archive, keep_old) {
+            eprintln!("Installation failed: {error}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     if std::env::args().any(|arg| arg == "--inspect") {
         match install::bundled_manifest() { Ok(manifest) => println!("{}",serde_json::to_string_pretty(&manifest).unwrap()), Err(error) => { eprintln!("{error}"); std::process::exit(1); } }
         return Ok(());

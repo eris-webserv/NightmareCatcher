@@ -263,11 +263,22 @@ impl Drop for Map {
 	}
 }
 
-fn wire(member: Member) -> mouse::Ref {
+fn mouse_refs(world: &World, member: Member) -> (mouse::Ref, mouse::Ref) {
+	// Packed x/y implicitly addresses the current grid z. A turf shown through
+	// vis_contents on another level needs its full cell number instead.
+	let turf = |(x, y, z)| {
+		if z == world.rect.z { tag::turf(x, y) } else { (tag::TURF_CELL, world.cell(x, y, z)) }
+	};
 	match member {
-		Member::Atom(AtomKind::Obj, id) => (tag::OBJ, id),
-		Member::Atom(AtomKind::Mob, id) => (tag::MOB, id),
-		Member::Turf { x, y, .. } => tag::turf(x, y),
+		Member::Atom(kind, id) => {
+			let tag = match kind { AtomKind::Obj => tag::OBJ, AtomKind::Mob => tag::MOB };
+			let loc = world.get(kind, id).and_then(|t| t.tile).map_or(mouse::NULL, turf);
+			((tag, id), loc)
+		}
+		Member::Turf { x, y, z, .. } => {
+			let at = turf((x, y, z));
+			(at, at)
+		}
 	}
 }
 
@@ -605,12 +616,9 @@ impl Render {
 			.into_iter()
 			.filter_map(|pick| {
 				let flags = pick.flags;
-				let loc = match pick.atom {
-					Member::Atom(kind, id) => world.get(kind, id).and_then(|t| t.tile).map_or(mouse::NULL, |(x, y, _)| tag::turf(x, y)),
-					turf => wire(turf),
-				};
+				let (at, loc) = mouse_refs(world, pick.atom);
 				let opacity = pick.opacity;
-				(opacity > 0).then(|| Target { name: world.name_of(pick.atom), at: wire(pick.atom), loc, opacity, flags, pick })
+				(opacity > 0).then(|| Target { name: world.name_of(pick.atom), at, loc, opacity, flags, pick })
 			})
 			.collect();
 		let view = Arc::new(View { targets, shown, origin: setup.screen_origin, tile });
@@ -941,5 +949,71 @@ impl Map {
 		let Some(out) = pane.out.clone() else { return };
 		let callback = egui_wgpu::Callback::new_paint_callback(shown, Callback { key: Arc::from(key.as_str()), blit, out });
 		ui.painter().with_clip_rect(rect).add(callback);
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use nc_renderer::world::{Look, Thing, WHITE};
+
+	#[test]
+	fn clicks_through_openspace_keep_the_lower_level() {
+		let mut world = World { map: (10, 8, 3), ..World::default() };
+		world.rect = nc_renderer::world::Rect { x0: 3, x1: 3, y0: 4, y1: 4, z: 2 };
+		let above = Member::Turf { cell: 203, x: 3, y: 4, z: 2 };
+		let below = Member::Turf { cell: 123, x: 3, y: 4, z: 1 };
+		let mob = Member::Atom(AtomKind::Mob, 42);
+		world.cells.insert(203, 1);
+		world.turf_vis.insert(203, vec![below]);
+		world.turf_apps.insert(123, 2);
+		world.on_cell.insert(123, vec![(AtomKind::Mob, 42)]);
+		world.mobs.insert(42, Thing {
+			kind: AtomKind::Mob, id: 42, app: 3, dir: 2, pixel: [0; 4], step: [0.0; 2],
+			bounds: None, app_t: None, tile: Some((3, 4, 1)), vis: Vec::new(),
+			flick: None, glide: None, particles: None,
+		});
+		world.objs.insert(7, Thing { kind: AtomKind::Obj, id: 7, app: 5, tile: None, ..world.mobs[&42].clone() });
+		world.screen.push((AtomKind::Obj, 7));
+		for (id, name, plane, flags, icon) in [
+			(1, "open space", -10, 3 << 12, 1),
+			(2, "floor", -106, 0, 1),
+			(3, "person", -104, 0, 2),
+			(4, "floor overlay", -103, 0, 1),
+			(5, "click catcher", -110, 1 << 12, 1),
+		] {
+			world.appearances.insert(id, Arc::new(Look {
+				name: name.into(), icon: Some(icon), icon_state: "".into(), maptext: "".into(),
+				maptext_box: [0; 4], dir: 2, flags, layer: 3.0, plane, overlays: if id == 2 { Arc::new([4]) } else { Arc::new([]) },
+				underlays: Arc::new([]), screen_loc: if id == 5 { "CENTER" } else { "" }.into(), invisibility: 0, rgba: WHITE,
+				cm: None, offset: [0; 4], icon_wz: [0; 2], transform: None, blend_mode: 0,
+				glide_size: 0.0, render_source: None, render_target: None, filters: Arc::new([]), vis_flags: 0,
+			}));
+		}
+		let mut icons = FastMap::default();
+		for id in 1..=2 {
+			let mut image = image::RgbaImage::from_pixel(32, 32, image::Rgba([255; 4]));
+			if id == 2 { image.put_pixel(0, 0, image::Rgba([0; 4])); }
+			let mut png = std::io::Cursor::new(Vec::new());
+			image.write_to(&mut png, image::ImageFormat::Png).unwrap();
+			let bytes = Arc::from(png.into_inner());
+			icons.insert(id, icons::slot(icons::decode(id, &|_| Some(Arc::clone(&bytes)), &IconCache::default())));
+		}
+		let tile = (32.0, 32.0);
+		let list = drawlist::build(&world, &icons, &Looker { now: 0.0, clock0: 0.0 }, None, &Setup::default(), tile);
+		let scene = compose::walk(&list, Env {
+			frame: Frame { x0: 0.0, y0: 0.0, w: 32, h: 32 }, view: [0.0, 0.0, 32.0, 32.0],
+			icons: &icons, atlas: &mut Atlas::default(), world: &world, maptext: &Maptext::default(),
+			particles: &mut Default::default(), now: 0.0, background: [0.0; 4], tile, offset: &|_| None,
+		});
+		assert!(scene.picks.iter().any(|p| p.screen && p.hit([0.5, 31.5]).is_some()));
+		let hit = |point| scene.picks.iter().rev().find(|p| p.hit(point).is_some()).unwrap().atom;
+		assert_eq!(hit([16.5, 16.5]), mob);
+		assert_eq!(hit([0.5, 31.5]), below);
+		let lower = (7, 123);
+		assert_eq!(mouse_refs(&world, mob), ((tag::MOB, 42), lower));
+		assert_eq!(mouse_refs(&world, below), (lower, lower));
+		let upper = tag::turf(3, 4);
+		assert_eq!(mouse_refs(&world, above), (upper, upper));
 	}
 }

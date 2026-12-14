@@ -1,6 +1,6 @@
 use cef::*;
 
-use crate::ORIGIN;
+use crate::stock_page;
 
 pub const POST: &str = "nc.post";
 
@@ -31,7 +31,7 @@ wrap_render_process_handler! {
 	impl RenderProcessHandler {
 		fn on_context_created(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, context: Option<&mut V8Context>) {
 			let (Some(frame), Some(context)) = (frame, context) else { return };
-			if !CefString::from(&frame.url()).to_string().starts_with(ORIGIN) {
+			if !stock_page(frame) {
 				return;
 			}
 			// webview2 gives every page window.chrome.webview natively; cef doesn't
@@ -72,6 +72,7 @@ wrap_app! {
 			let Some(command_line) = command_line else { return };
 			command_line.append_switch(Some(&"disable-extensions".into()));
 			command_line.append_switch(Some(&"disable-ipc-flooding-protection".into()));
+			command_line.append_switch_with_value(Some(&"autoplay-policy".into()), Some(&"no-user-gesture-required".into()));
 			if crate::clipboard::hosted() {
 				command_line.append_switch(Some(&"nc-host-clipboard".into()));
 			}

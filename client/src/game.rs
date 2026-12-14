@@ -34,8 +34,23 @@ use crate::{
 #[derive(Clone, Debug, PartialEq)]
 pub struct Doc {
 	pub file: String,
+	// Inline pages have a different URL for every edit. Keep their bytes only
+	// while a control still uses them, separate from named browse_rsc assets.
+	inline: Option<Arc<[u8]>>,
 	pub revision: u64,
 	pub popup: Option<PopupInfo>,
+}
+
+// Dream Seeker 516.1688, 0x4374F0: CacheList::GetCRC plus the process id.
+fn inline_filename(html: &[u8], pid: u32) -> String {
+	format!("{:x}.htm", resources::uid(html).wrapping_add(pid))
+}
+
+#[test]
+fn inline_pages_use_dream_seeker_cache_names() {
+	assert_eq!(inline_filename(b"hello", 404), "afa311d.htm");
+	assert_eq!(inline_filename(b"<p>test</p>", 404), "5a1291f7.htm");
+	assert_eq!(inline_filename(b"", 2), "1.htm");
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -127,6 +142,11 @@ pub struct Pages {
 }
 
 impl Pages {
+	pub fn browser_options(&self, id: &str) -> u32 {
+		let options = self.options.lock();
+		options.get("").copied().unwrap_or(0) | options.get(id).copied().unwrap_or(0)
+	}
+
 	pub fn quit(&self) {
 		let _ = self.world.send(Input::Quit);
 	}
@@ -164,7 +184,9 @@ impl Pages {
 		if matches!(prop, "screen-size" | "screen-pos") && control.kind() == "MAIN" && control.id == control.window && !control.flag("is-pane", false) {
 			return Some(self.global(prop));
 		}
-		let (rect, parent) = (*rects.get(&control.id)?, rects.get(&control.window).copied());
+		let Some(&rect) = rects.get(&control.id) else {
+			return (prop == "mouse-pos" && control.kind() == "MAP").then(|| "0,0".to_owned());
+		};
 		let s = self.scale();
 		let size = |r: Rect| Some(format!("{}x{}", (r.width() * s).round(), (r.height() * s).round()));
 		match prop {
@@ -175,7 +197,7 @@ impl Pages {
 				Some(format!("{},{}", at.x.round(), at.y.round()))
 			}
 			"pos" => {
-				let at = (rect.min - parent?.min) * s;
+				let at = (rect.min - rects.get(&control.window)?.min) * s;
 				Some(format!("{},{}", at.x.round(), at.y.round()))
 			}
 			"mouse-pos" => {
@@ -543,11 +565,11 @@ impl Pages {
 
 fn browser_options(bits: u32, value: &str) -> u32 {
 	let bit = |name: &str| match name.trim() {
-		"devtools" => 1,
-		"find" => 2,
-		"byondstorage" => 4,
-		"zoom" => 8,
-		"refresh" => 0x10,
+		"devtools" => nc_webview::OPT_DEVTOOLS,
+		"find" => nc_webview::OPT_FIND,
+		"byondstorage" => nc_webview::OPT_STORAGE,
+		"zoom" => nc_webview::OPT_ZOOM,
+		"refresh" => nc_webview::OPT_REFRESH,
 		_ => 0,
 	};
 	// BrowserOptions::ApplyString: any plain item starts from nothing, then every item applies in order
@@ -557,6 +579,19 @@ fn browser_options(bits: u32, value: &str) -> u32 {
 		Some(name) => b & !bit(name),
 		None => b | bit(i.trim_start_matches('+')),
 	})
+}
+
+#[test]
+fn browser_options_are_independent() {
+	use nc_webview::{OPT_DEVTOOLS, OPT_FIND, OPT_REFRESH, OPT_ZOOM};
+
+	let login = browser_options(0, "find,refresh");
+	assert_eq!(login, OPT_FIND | OPT_REFRESH);
+	assert_eq!(browser_options(login, "+zoom,-refresh"), OPT_FIND | OPT_ZOOM);
+	let admin = browser_options(login, "+devtools");
+	assert_eq!(admin, login | OPT_DEVTOOLS);
+	assert_eq!(browser_options(admin, "-devtools"), login);
+	assert_eq!(browser_options(admin, "devtools"), OPT_DEVTOOLS);
 }
 
 fn dm_escape(text: &str) -> String {
@@ -685,6 +720,11 @@ impl Host for Pages {
 			Some((0x0C, id)) => return self.icon_ref(request, id, query),
 			Some((tag @ (0x02 | 0x03), id)) => return self.atom_picture(nc_renderer::types::Ref { tag, id }),
 			_ => {}
+		}
+		if path.ends_with(".htm")
+			&& let Some(bytes) = self.docs.lock().values().find(|doc| doc.file == path).and_then(|doc| doc.inline.clone())
+		{
+			return Asset::Ready(bytes);
 		}
 		if let Some(bytes) = self.assets.lock().get(path) {
 			return Asset::Ready(bytes.clone());
@@ -1450,7 +1490,6 @@ impl World {
 			return;
 		}
 		let file = file.map(str::to_owned).or(named);
-		let file = file.as_deref();
 		let control = self.resolve(&window, "BROWSER");
 		let control = {
 			let skin = p.skin.lock();
@@ -1460,6 +1499,7 @@ impl World {
 		let default = p.skin.lock().default_of("BROWSER").is_some_and(|c| c.id == control);
 		if close || (html.is_empty() && !window.is_empty()) {
 			p.docs.lock().remove(&control);
+			p.calls.lock().retain(|(id, _, _)| id != &control);
 			if let Some(c) = p.skin.lock().find_mut(&control).filter(|_| p.popups.lock().contains(&control)) {
 				c.props.insert("is-visible".into(), "false".into());
 			}
@@ -1470,8 +1510,13 @@ impl World {
 			return;
 		}
 		self.revision += 1;
-		let file = file.map_or_else(|| format!("{}.html", if control.is_empty() { "browser" } else { &control }), str::to_owned);
-		p.assets.lock().insert(file.clone(), html.into());
+		let (file, inline) = match file {
+			Some(file) => {
+				p.assets.lock().insert(file.clone(), html.into());
+				(file, None)
+			}
+			None => (inline_filename(&html, std::process::id()), Some(html.into())),
+		};
 		let mut skin = p.skin.lock();
 		let fresh = skin.find(&control).is_none();
 		if p.popups.lock().contains(&control) {
@@ -1498,7 +1543,7 @@ impl World {
 			title: get("title").map(str::to_owned),
 			size: skin::pair(get("size"), 'x').unwrap_or([400.0, 400.0]),
 		});
-		p.docs.lock().insert(control, Doc { file, revision: self.revision, popup });
+		p.docs.lock().insert(control, Doc { file, inline, revision: self.revision, popup });
 		if default {
 			p.shown("BROWSER", true);
 		}

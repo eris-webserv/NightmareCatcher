@@ -22,8 +22,11 @@ type CursorHandle = *mut u8;
 
 pub const ORIGIN: &str = "http://127.0.0.1:48999/";
 const STORAGE_SCOPES: [&str; 3] = ["hub", "server", "domain"];
-const OPT_DEVTOOLS: u32 = 1;
-const OPT_STORAGE: u32 = 4;
+pub const OPT_DEVTOOLS: u32 = 1;
+pub const OPT_FIND: u32 = 2;
+pub const OPT_STORAGE: u32 = 4;
+pub const OPT_ZOOM: u32 = 8;
+pub const OPT_REFRESH: u32 = 0x10;
 
 pub enum Asset {
 	Ready(Arc<[u8]>),
@@ -215,6 +218,7 @@ pub struct View {
 	title: Mutex<String>,
 	tooltip: Mutex<String>,
 	menu: Mutex<Option<Menu>>,
+	matches: Mutex<(i32, i32)>,
 	document: Mutex<String>,
 	pending: Mutex<Option<String>>,
 	settled: AtomicBool,
@@ -312,6 +316,20 @@ fn decode(s: &str) -> String {
 	String::from_utf8_lossy(&out).into_owned()
 }
 
+// CefString::from(&userfree) copies the whole buffer. Keep the slice tied to
+// the returned CEF owner instead, including when frame.url() is a temporary.
+fn cef_utf16(value: &CefStringUserfree) -> &[u16] {
+	let raw: Option<&sys::cef_string_utf16_t> = value.into();
+	let Some(raw) = raw.filter(|s| !s.str_.is_null()) else { return &[] };
+	// SAFETY: CEF owns length UTF-16 units until the userfree wrapper drops.
+	unsafe { std::slice::from_raw_parts(raw.str_.cast(), raw.length) }
+}
+
+fn stock_page(frame: &Frame) -> bool {
+	// ORIGIN is ASCII, so its byte and UTF-16 lengths agree.
+	cef_utf16(&frame.url()).iter().copied().take(ORIGIN.len()).eq(ORIGIN.encode_utf16())
+}
+
 impl View {
 	fn log(&self, line: String) {
 		let mut console = self.console.lock();
@@ -324,26 +342,38 @@ impl View {
 	}
 
 	fn navigate(&self) {
-		if !self.settled.load(Ordering::Acquire) || !self.attached.load(Ordering::Acquire) {
-			return;
-		}
-		let browser = self.browser.lock().clone();
-		let Some(frame) = browser.filter(|b| b.is_loading() == 0).and_then(|b| b.main_frame()) else { return };
-		if let Some(url) = self.pending.lock().take() {
+		let Some(browser) = self.browser.lock().clone() else { return };
+		let Some(frame) = browser.main_frame() else { return };
+		let ready = self.settled.load(Ordering::Acquire) && self.attached.load(Ordering::Acquire) && browser.is_loading() == 0;
+		// A closed control no longer ticks. Blank it even if the old page is still loading.
+		let url = self.pending.lock().take_if(|url| ready || url == "about:blank");
+		let Some(url) = url else { return };
+		if url != "about:blank" && cef_utf16(&frame.url()).iter().copied().eq(url.encode_utf16()) {
+			browser.reload();
+		} else {
 			frame.load_url(Some(&url.as_str().into()));
 		}
 	}
 
-	// the frame is bound first so the browser lock is dropped before CEF runs: on mac CEF calls handlers back on this same thread
+	// WebView2 gives host scripts transient user activation, including the BYOND
+	// bootstrap and output() callbacks. CEF's ExecuteJavaScript doesn't.
 	fn run(&self, script: &str) {
-		let frame = self.browser.lock().as_ref().and_then(|b| b.main_frame());
-		if let Some(frame) = frame {
-			frame.execute_java_script(Some(&script.into()), Some(&ORIGIN.into()), 0);
-		}
+		let browser = self.browser.lock().clone();
+		let Some(frame) = browser.and_then(|b| b.main_frame()) else { return };
+		self.run_in(&frame, script);
 	}
 
-	fn stock_page(&self, frame: &Frame) -> bool {
-		CefString::from(&frame.url()).to_string().starts_with(ORIGIN)
+	fn run_in(&self, frame: &Frame, script: &str) {
+		if frame.is_main() == 0 || !stock_page(frame) { return; }
+		let Some(host) = frame.browser().and_then(|b| b.host()) else { return };
+		let Some(mut params) = dictionary_value_create() else { return };
+		// Discard the completion value so DevTools doesn't retain page objects.
+		let expression = format!("{script}\n;void 0");
+		params.set_string(Some(&"expression".into()), Some(&expression.as_str().into()));
+		params.set_bool(Some(&"userGesture".into()), 1);
+		// Even IDs are internal calls, odd IDs belong to the interactive debugger.
+		let id = self.evaluations.fetch_add(2, Ordering::Relaxed) as i32 + 2;
+		host.execute_dev_tools_method(id, Some(&"Runtime.evaluate".into()), Some(&mut params));
 	}
 
 	fn storage_script(&self) -> String {
@@ -551,6 +581,23 @@ wrap_task! {
 	}
 }
 
+// CEF only exposes the current zoom level on its UI thread.
+wrap_task! {
+	struct ReadZoom { view: Arc<View> }
+	impl Task {
+		fn execute(&self) {
+			let Some(host) = self.view.browser.lock().as_ref().and_then(|b| b.host()) else { return };
+			let level = host.zoom_level();
+			let mut zoom = self.view.zoom.lock();
+			if *zoom != level {
+				*zoom = level;
+				drop(zoom);
+				self.view.host.wake();
+			}
+		}
+	}
+}
+
 wrap_task! {
 	struct Place { view: Arc<View>, next: Geometry }
 	impl Task {
@@ -676,6 +723,20 @@ wrap_dialog_handler! {
 	}
 }
 
+wrap_find_handler! {
+	struct Find { view: Arc<View> }
+	impl FindHandler {
+		fn on_find_result(&self, _browser: Option<&mut Browser>, _identifier: i32, count: i32, _rect: Option<&Rect>, active: i32, _final_update: i32) {
+			// CEF sends the active match and total separately, with -1 for unchanged fields.
+			let mut matches = self.view.matches.lock();
+			if active >= 0 { matches.0 = active; }
+			if count >= 0 { matches.1 = count; }
+			drop(matches);
+			self.view.host.wake();
+		}
+	}
+}
+
 wrap_context_menu_handler! {
 	struct Menus { view: Arc<View> }
 	impl ContextMenuHandler {
@@ -718,6 +779,7 @@ wrap_dev_tools_message_observer! {
 	struct Results { view: Arc<View> }
 	impl DevToolsMessageObserver {
 		fn on_dev_tools_method_result(&self, _browser: Option<&mut Browser>, id: i32, success: i32, result: Option<&[u8]>) {
+			if id % 2 == 0 { return; }
 			let result = String::from_utf8_lossy(result.unwrap_or_default());
 			self.view.log(format!("> #{id} {} {result}", if success != 0 { "ok" } else { "failed" }));
 		}
@@ -787,19 +849,18 @@ wrap_load_handler! {
 		fn on_load_start(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, _transition: TransitionType) {
 			let Some(frame) = frame.filter(|f| f.is_main() == 1) else { return };
 			self.view.loaded.store(false, Ordering::Release);
-			if !self.view.stock_page(frame) {
+			if !stock_page(frame) {
 				return;
 			}
-			let run = |script: &str| frame.execute_java_script(Some(&script.into()), Some(&ORIGIN.into()), 0);
-			run(include_str!("../js/byond.js"));
+			self.view.run_in(frame, include_str!("../js/byond.js"));
 			if self.view.options.load(Ordering::Relaxed) & OPT_STORAGE != 0 {
-				run(&self.view.storage_script());
+				self.view.run_in(frame, &self.view.storage_script());
 			}
 		}
 		fn on_load_end(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, _status: i32) {
 			let Some(frame) = frame.filter(|f| f.is_main() == 1) else { return };
-			let url = CefString::from(&frame.url()).to_string();
-			if *self.view.document.lock() == url {
+			let url = frame.url();
+			if cef_utf16(&url).iter().copied().eq(self.view.document.lock().encode_utf16()) {
 				self.view.loaded.store(true, Ordering::Release);
 			}
 			self.view.settled.store(true, Ordering::Release);
@@ -929,7 +990,7 @@ wrap_request_handler! {
 			let origin = ORIGIN.trim_end_matches('/');
 			let trusted = match initiator {
 				Some(initiator) => initiator.to_string() == origin,
-				None => frame.is_some_and(|frame| self.view.stock_page(frame)),
+				None => frame.is_some_and(|frame| stock_page(frame)),
 			};
 			if !url.starts_with(ORIGIN) && !(url.starts_with("byond://") && trusted) { return None; }
 			if let Some(disable) = disable {
@@ -958,9 +1019,16 @@ wrap_request_handler! {
 	}
 }
 
+// The native inspector needs its own client so its lifetime is separate from the game page.
+wrap_client! {
+	struct Inspector {}
+	impl Client {}
+}
+
 wrap_client! {
 	struct Client_ { view: Arc<View> }
 	impl Client {
+		fn find_handler(&self) -> Option<FindHandler> { Some(Find::new(self.view.clone())) }
 		fn render_handler(&self) -> Option<RenderHandler> { Some(Render::new(self.view.clone())) }
 		fn life_span_handler(&self) -> Option<LifeSpanHandler> { Some(Life::new(self.view.clone())) }
 		fn load_handler(&self) -> Option<LoadHandler> { Some(Load::new(self.view.clone())) }
@@ -971,7 +1039,7 @@ wrap_client! {
 		fn request_handler(&self) -> Option<RequestHandler> { Some(Requests::new(self.view.clone())) }
 		fn on_process_message_received(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, source: ProcessId, message: Option<&mut ProcessMessage>) -> i32 {
 			let (Some(frame), Some(message)) = (frame, message) else { return 0 };
-			if source != ProcessId::RENDERER || CefString::from(&message.name()).to_string() != bridge::POST || !self.view.stock_page(frame) {
+			if source != ProcessId::RENDERER || CefString::from(&message.name()).to_string() != bridge::POST || !stock_page(frame) {
 				return 0;
 			}
 			if let Some(args) = message.argument_list() {
@@ -1019,7 +1087,9 @@ pub struct WebView {
 }
 
 impl WebView {
-	pub fn new(name: &str, host: Arc<dyn Host>, fps: u32, background: u32, sink: Option<Sink>, request_paint: Arc<dyn Fn() + Send + Sync>) -> Result<Self, String> {
+	pub fn new(name: &str, file: &str, options: u32, host: Arc<dyn Host>, fps: u32, background: u32, sink: Option<Sink>, request_paint: Arc<dyn Fn() + Send + Sync>) -> Result<Self, String> {
+		// Loading the first page directly avoids a spurious about:blank history entry.
+		let url = format!("{ORIGIN}{}", encode_path(file));
 		let shared = i32::from(sink.is_some());
 		let view = Arc::new(View {
 			name: name.to_owned(),
@@ -1036,11 +1106,12 @@ impl WebView {
 			title: Mutex::default(),
 			tooltip: Mutex::default(),
 			menu: Mutex::new(None),
-			document: Mutex::new(String::new()),
+			matches: Mutex::default(),
+			document: Mutex::new(url.clone()),
 			pending: Mutex::new(None),
 			settled: AtomicBool::new(false),
 			attached: AtomicBool::new(false),
-			options: AtomicU32::new(0),
+			options: AtomicU32::new(options),
 			zoom: Mutex::new(0.0),
 			loaded: AtomicBool::new(false),
 			closed: AtomicBool::new(false),
@@ -1051,7 +1122,7 @@ impl WebView {
 		let mut client = Client_::new(view.clone());
 		let info = WindowInfo { shared_texture_enabled: shared, ..WindowInfo::default().set_as_windowless(Default::default()) };
 		let settings = BrowserSettings { windowless_frame_rate: fps.clamp(1, 240) as i32, background_color: background, ..Default::default() };
-		if browser_host_create_browser(Some(&info), Some(&mut client), Some(&"about:blank".into()), Some(&settings), None, None) != 1 {
+		if browser_host_create_browser(Some(&info), Some(&mut client), Some(&url.as_str().into()), Some(&settings), None, None) != 1 {
 			return Err("CEF could not create a browser".into());
 		}
 		VIEWS.lock().retain(|v| v.strong_count() > 0);
@@ -1085,9 +1156,10 @@ impl WebView {
 	}
 
 	pub fn blank(&self) {
+		self.view.loaded.store(false, Ordering::Release);
 		self.view.document.lock().clear();
 		*self.view.pending.lock() = Some("about:blank".into());
-		self.view.navigate();
+		self.tick();
 	}
 
 	pub fn call(&self, function: &str, params: &str) {
@@ -1169,6 +1241,22 @@ impl WebView {
 		self.view.custom_cursor.lock().as_ref().map(f)
 	}
 
+	pub fn find(&self, text: &str, forward: bool) {
+		if text.is_empty() { *self.view.matches.lock() = (0, 0); }
+		if let Some(host) = self.host() {
+			if text.is_empty() {
+				host.stop_finding(1);
+			} else if self.options() & OPT_FIND != 0 {
+				// CEF restarts when the text changes. Passing 0 for find_next only counts matches.
+				host.find(Some(&text.into()), forward.into(), 0, 1);
+			}
+		}
+	}
+
+	pub fn matches(&self) -> (i32, i32) {
+		*self.view.matches.lock()
+	}
+
 	// stock opens devtools only with the devtools browser-option (F12 and the menu's Inspect)
 	pub fn devtools(&self, at: Option<[i32; 2]>) {
 		if self.options() & OPT_DEVTOOLS == 0 {
@@ -1176,7 +1264,10 @@ impl WebView {
 		}
 		if let Some(host) = self.host() {
 			let point = at.map(|[x, y]| cef::Point { x, y });
-			host.show_dev_tools(Some(&WindowInfo::default()), None, Some(&BrowserSettings::default()), point.as_ref());
+			let window = WindowInfo::default();
+			#[cfg(windows)]
+			let window = window.set_as_popup(Default::default(), "DevTools");
+			host.show_dev_tools(Some(&window), Some(&mut Inspector::new()), Some(&BrowserSettings::default()), point.as_ref());
 		}
 	}
 
@@ -1200,7 +1291,12 @@ impl WebView {
 
 	pub fn wheel(&self, event: &MouseEvent, dx: i32, dy: i32) {
 		if let Some(host) = self.host() {
-			host.send_mouse_wheel_event(Some(event), dx, dy);
+			// Chromium handles Ctrl+wheel itself, even in windowless mode.
+			let mut wheel = event.clone();
+			if self.options() & OPT_ZOOM == 0 {
+				wheel.modifiers &= !(EventFlags::EVENTFLAG_CONTROL_DOWN.0 as u32);
+			}
+			host.send_mouse_wheel_event(Some(&wheel), dx, dy);
 		}
 	}
 
@@ -1215,7 +1311,7 @@ impl WebView {
 	}
 
 	pub fn url(&self) -> String {
-		self.view.browser.lock().as_ref().and_then(|b| b.main_frame()).map(|f| CefString::from(&f.url()).to_string()).unwrap_or_default()
+		self.view.browser.lock().as_ref().and_then(|b| b.main_frame()).map(|f| String::from_utf16_lossy(cef_utf16(&f.url()))).unwrap_or_default()
 	}
 
 	pub fn sizes(&self) -> ([i32; 2], [usize; 2], f32) {
@@ -1228,15 +1324,26 @@ impl WebView {
 	}
 
 	pub fn zoom_percent(&self) -> f64 {
+		// The debugger also needs to see changes from Ctrl+wheel.
+		post_task(ThreadId::UI, Some(&mut ReadZoom::new(self.view.clone())));
 		100.0 * 1.2f64.powf(*self.view.zoom.lock())
 	}
 
-	// cef only reports the zoom level on its own ui thread, so the level lives here
 	pub fn zoom(&self, step: i32) {
-		let mut level = self.view.zoom.lock();
-		*level = if step == 0 { 0.0 } else { *level + f64::from(step.signum()) * 0.5 };
-		if let Some(host) = self.host() {
-			host.set_zoom_level(*level);
+		if self.options() & OPT_ZOOM == 0 { return; }
+		let command = match step.signum() {
+			-1 => ZoomCommand::OUT,
+			0 => ZoomCommand::RESET,
+			_ => ZoomCommand::IN,
+		};
+		if let Some(host) = self.host() { host.zoom(command); }
+	}
+
+	pub fn refresh(&self, bypass_cache: bool) {
+		if self.options() & OPT_REFRESH == 0 { return; }
+		let browser = self.view.browser.lock().clone();
+		if let Some(browser) = browser {
+			if bypass_cache { browser.reload_ignore_cache(); } else { browser.reload(); }
 		}
 	}
 
@@ -1255,7 +1362,7 @@ impl WebView {
 			let mut results = Results::new(self.view.clone());
 			*observer = host.add_dev_tools_message_observer(Some(&mut results));
 		}
-		let id = self.view.evaluations.fetch_add(1, Ordering::Relaxed) as i32 + 1;
+		let id = self.view.evaluations.fetch_add(2, Ordering::Relaxed) as i32 + 1;
 		let script = js_string(script);
 		let message = format!(r#"{{"id":{id},"method":"Runtime.evaluate","params":{{"expression":{script},"returnByValue":true,"awaitPromise":true}}}}"#);
 		host.send_dev_tools_message(Some(message.as_bytes()));
@@ -1303,6 +1410,7 @@ impl WebView {
 impl Drop for WebView {
 	fn drop(&mut self) {
 		if let Some(host) = self.host() {
+			host.close_dev_tools();
 			host.close_browser(1);
 		}
 	}

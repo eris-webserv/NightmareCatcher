@@ -70,12 +70,12 @@ fn debug_ui(ui: &mut egui::Ui, browser: &Browser, pages: &Pages, script: &mut St
 		paint[0],
 		paint[1]
 	));
-	let mut zoom = view.options() & 8 != 0;
+	let mut zoom = view.options() & nc_webview::OPT_ZOOM != 0;
 	ui.horizontal(|ui| {
 		if ui.checkbox(&mut zoom, "Zoom shortcuts").changed() {
 			let mut options = pages.options.lock();
 			let bits = options.entry(view.name().to_owned()).or_default();
-			*bits = if zoom { *bits | 8 } else { *bits & !8 };
+			*bits = if zoom { *bits | nc_webview::OPT_ZOOM } else { *bits & !nc_webview::OPT_ZOOM };
 		}
 		ui.label(format!("{:.0}%", view.zoom_percent()));
 	});
@@ -395,7 +395,7 @@ impl Screen {
 		self.debug_window = open;
 	}
 
-	fn browser(&mut self, id: &str) -> Option<&mut Browser> {
+	fn browser(&mut self, id: &str, doc: &crate::game::Doc) -> Option<&mut Browser> {
 		if !self.browsers.contains_key(id) {
 			let host: Arc<dyn nc_webview::Host> = self.pages.clone();
 			let inner = self.pages.skin.lock().find(id).and_then(|c| c.get("inner-background-color")).map(str::to_owned);
@@ -403,7 +403,7 @@ impl Screen {
 				Some("transparent" | "none") => 0,
 				other => color(other).map_or(0xffff_ffff, |c| 0xff00_0000 | u32::from(c.r()) << 16 | u32::from(c.g()) << 8 | u32::from(c.b())),
 			};
-			match Browser::new(id, host, self.fps, background, self.gpu.as_ref(), self.request_paint.clone()) {
+			match Browser::new(id, doc, self.pages.browser_options(id), host, self.fps, background, self.gpu.as_ref(), self.request_paint.clone()) {
 				Ok(b) => {
 					self.browsers.insert(id.to_owned(), b);
 				}
@@ -413,7 +413,9 @@ impl Screen {
 				}
 			}
 		}
-		self.browsers.get_mut(id)
+		let browser = self.browsers.get_mut(id)?;
+		browser.open(&doc.file, doc.revision);
+		Some(browser)
 	}
 
 	pub fn gpu_failed(&self) -> Option<String> { self.browsers.values().find_map(Browser::gpu_failed) }
@@ -578,8 +580,7 @@ impl Screen {
 					if let Some(doc) = doc {
 						let id = egui::Id::unique(("browser", &control.id));
 						let focus = self.focus_next == Some(id) && ui.is_enabled() && !ui.is_sizing_pass();
-						if let Some(browser) = self.browser(&control.id) {
-							browser.open(&doc.file, doc.revision);
+						if let Some(browser) = self.browser(&control.id, doc) {
 							browser.show(ui, *rect, id, focus);
 							if ui.memory(|m| m.has_focus(id)) {
 								self.focused = Some(control.name());
@@ -929,8 +930,7 @@ impl Screen {
 				})
 			}
 			.unwrap_or(Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 480.0) / ppp));
-			if let Some(browser) = self.browser(id) {
-				browser.open(&doc.file, doc.revision);
+			if let Some(browser) = self.browser(id, doc) {
 				browser.place(ctx, rect);
 			}
 		}
@@ -1019,8 +1019,7 @@ impl Screen {
 				let frame = content + egui::vec2(0.0, if titlebar { BAR } else { 0.0 });
 				let at = skin::pair(get("pos").as_deref(), ',').map_or(ctx.content_rect().center() - frame / 2.0, |[x, y]| egui::pos2(x, y) / scale);
 				let rect = Rect::from_min_size(at + inset(titlebar), content);
-				if let Some(browser) = self.browser(id) {
-					browser.open(&doc.file, doc.revision);
+				if let Some(browser) = self.browser(id, doc) {
 					browser.place(ctx, rect);
 				}
 				self.pages.placed.lock().insert(id.clone(), rect);
@@ -1079,8 +1078,7 @@ impl Screen {
 					let asked = get("focus").is_some_and(|v| matches!(v.as_str(), "true" | "1"));
 					let interactive = ui.is_enabled() && !ui.is_sizing_pass();
 					let focus = interactive && (self.open_popups.insert(id.clone()) || asked);
-					if let Some(browser) = self.browser(id) {
-						browser.open(&doc.file, doc.revision);
+					if let Some(browser) = self.browser(id, doc) {
 						browser.show(ui, rect, browser_id, focus);
 					}
 					if interactive && asked && let Some(c) = self.pages.skin.lock().find_mut(id) {
@@ -1139,9 +1137,13 @@ impl Screen {
 			}
 		}
 		self.animations.finish(ctx, animation);
-		let docs = self.pages.docs.lock();
 		let skin = self.pages.skin.lock();
-		self.browsers.retain(|id, _| docs.contains_key(id) || skin.find(id).is_some());
+		self.browsers.retain(|id, browser| {
+			if docs.contains_key(id) { return true; }
+			if skin.find(id).is_none() { return false; }
+			browser.blank();
+			true
+		});
 	}
 
 	// a bar drag lands as a pos change, applied next frame like a server winset
@@ -1159,9 +1161,7 @@ impl Screen {
 	fn calls(&mut self) {
 		for (id, browser) in &mut self.browsers {
 			browser.settle();
-			let options = self.pages.options.lock();
-			let bits = options.get("").copied().unwrap_or(0) | options.get(id).copied().unwrap_or(0);
-			drop(options);
+			let bits = self.pages.browser_options(id);
 			if browser.view.options() != bits {
 				browser.view.set_options(bits);
 			}

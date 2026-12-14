@@ -503,7 +503,7 @@ impl State {
 		out
 	}
 
-	fn tile_of(&self, number: u32) -> Option<(u16, u16, u16)> {
+	pub(crate) fn tile_of(&self, number: u32) -> Option<(u16, u16, u16)> {
 		let [mx, my, _] = self.bounds.map.map(u32::from);
 		(mx > 0 && my > 0).then(|| ((number % mx) as u16, (number / mx % my) as u16, (number / (mx * my)) as u16))
 	}

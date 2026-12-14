@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build and package Adderall."""
+"""Build BYOLD and NightmareCatcher for packaging or local installation."""
 import argparse
 import calendar
 from datetime import datetime, timedelta, timezone
@@ -159,6 +159,15 @@ def make_appimage(binary, output, tool, icons, arch, library_dir, env):
     output.chmod(0o755)
 
 
+def install_local(args, cargo, binaries, archive, env):
+    env = env.copy()
+    env.pop('ADDERALL_BUNDLE', None)
+    run(*cargo, '-p', 'adderall', '--bin', 'adderall', env=env)
+    installer = binaries / ('adderall.exe' if sys.platform == 'win32' else 'adderall')
+    print('Installing locally. Adderall will close running BYOLD and NightmareCatcher processes.', flush=True)
+    run(installer, '--install-bundle', archive, *(['--keep-old'] if args.keep_old else []), env=env)
+
+
 def build(args):
     arch = {'arm64': 'aarch64', 'amd64': 'x86_64'}.get(platform.machine(), platform.machine())
     if sys.platform != 'linux' or arch not in ('x86_64', 'aarch64'):
@@ -169,7 +178,10 @@ def build(args):
     libraries = args.libs.resolve() / arch
     cef = (args.cef or libraries / 'cef').resolve()
     tool = libraries / 'appimagetool.AppImage'
-    for path in (cef / 'libcef.so', cef / 'archive.json', tool):
+    required = [cef / 'libcef.so', cef / 'archive.json']
+    if not args.install:
+        required.append(tool)
+    for path in required:
         if not path.is_file():
             raise ValueError(f'Missing {path}. Populate libs/ first (git lfs pull for a clone).')
     env = build_env(args, cef)
@@ -203,7 +215,7 @@ def build(args):
         env.update(PKG_CONFIG_ALLOW_CROSS='1', PKG_CONFIG_SYSROOT_DIR=str(sysroot),
                    PKG_CONFIG_LIBDIR=os.pathsep.join(str(path) for path in pkgconfig))
         library_dir = next((path for path in library_paths if (path / 'libgcc_s.so.1').is_file()), None)
-        if library_dir is None:
+        if library_dir is None and not args.install:
             raise ValueError('The sysroot is missing libgcc_s.so.1 for AppImage packaging.')
     cargo = ['cargo', 'build', '--locked', '--target', target]
     if args.offline:
@@ -219,7 +231,7 @@ def build(args):
     if not target_dir.is_absolute():
         target_dir = ROOT / target_dir
     binaries = target_dir / target / ('release' if args.release else 'debug')
-    dist = ROOT / 'dist' / args.label
+    dist = args.dist
     dist.mkdir(parents=True, exist_ok=True)
     archive = dist / f'reference-linux-{arch}.zip'
     installer = dist / f'Adderall-linux-{arch}'
@@ -230,6 +242,8 @@ def build(args):
             run('strip', '-o', payload / name, binaries / name)
         run('strip', '-o', payload / 'libcef.so', cef / 'libcef.so')
         bundle(archive, payload, cef, arch, args.label, env)
+        if args.install:
+            return install_local(args, cargo, binaries, archive, env)
         run(*cargo, '-p', 'adderall', '--bin', 'adderall', env=dict(env, ADDERALL_BUNDLE=str(archive)))
         run('strip', '-o', installer, binaries / 'adderall')
         make_appimage(installer, appimage, tool, args.libs.resolve() / 'icons', arch, library_dir, env)
@@ -325,7 +339,7 @@ def build_windows(args):
                     client_build=client, hub_build=hub, variation='reference',
                     debug='debug' in flags, tracy='tracy' in flags,
                     hub='bin/byold.exe', client='client/nightmarecatcher.exe')
-    dist = ROOT / 'dist' / args.label
+    dist = args.dist
     dist.mkdir(parents=True, exist_ok=True)
     archive = dist / 'reference-windows-x86_64.zip'
     temporary = archive.with_suffix('.zip.partial')
@@ -337,6 +351,8 @@ def build_windows(args):
         temporary.replace(archive)
     finally:
         temporary.unlink(missing_ok=True)
+    if args.install:
+        return install_local(args, cargo, binaries, archive, env)
     run(*cargo, '-p', 'adderall', '--bin', 'adderall', env=dict(env, ADDERALL_BUNDLE=str(archive)))
     installer = dist / 'Adderall-windows-x86_64.exe'
     shutil.copy2(binaries / 'adderall.exe', installer)
@@ -504,7 +520,7 @@ def build_macos(args):
         hub = binary_info(binaries / 'byold', binaries, env)
     verify_expiry(env, client, hub)
 
-    dist = ROOT / 'dist' / args.label
+    dist = args.dist
     app = dist / 'BYOLD.app'
     if app.exists():
         raise ValueError(f'{app} already exists; use a fresh build label.')
@@ -565,6 +581,8 @@ def build_macos(args):
                     client='BYOLD.app/Contents/Helpers/NightmareCatcher.app/Contents/MacOS/NightmareCatcher')
     archive = dist / 'reference-macos-aarch64.zip'
     mac_bundle(archive, app, manifest)
+    if args.install:
+        return install_local(args, cargo, binaries, archive, env)
     run(*cargo, '-p', 'adderall', '--bin', 'adderall', env=dict(env, ADDERALL_BUNDLE=str(archive)))
     installer_app = dist / 'Adderall.app'
     installer_contents = installer_app / 'Contents'
@@ -593,9 +611,12 @@ def build_macos(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('label', help='output folder under dist/')
+    host = {'win32': 'windows', 'darwin': 'macos'}.get(sys.platform, 'linux')
+    parser.add_argument('label', help='build ID and output folder under dist/ when packaging')
+    parser.add_argument('--install', action='store_true', help='install locally through Adderall and remove older installed builds')
+    parser.add_argument('--keep-old', action='store_true', help='keep older installed builds with --install')
     parser.add_argument('--target', choices=('linux', 'windows', 'macos'),
-                        default={'win32': 'windows', 'darwin': 'macos'}.get(sys.platform, 'linux'))
+                        default=host)
     parser.add_argument('--sysroot', type=Path, help='optional glibc headers/libraries root for compatibility builds')
     parser.add_argument('--libs', type=Path, default=ROOT / 'libs', help='precompiled libraries and packaging tools')
     parser.add_argument('--cef', type=Path, help='path to a source-built CEF distribution')
@@ -609,6 +630,11 @@ def main():
     try:
         if not re.fullmatch(r'[A-Za-z0-9_.-]{1,128}', args.label) or args.label in ('.', '..'):
             raise ValueError('Use a simple build label, not a path.')
+        if args.keep_old and not args.install:
+            parser.error('--keep-old requires --install')
+        if args.install and args.target != host:
+            parser.error('--install requires a native build')
+        args.dist = ROOT / 'dist' / args.label
         args.expires = None
         public = args.nottester or any('nottester' in features.split(',') for features in (args.features, args.hub_features))
         if public and args.target == 'windows':
@@ -619,10 +645,16 @@ def main():
             args.expires = int((last_day + timedelta(days=1)).timestamp())
             args.features = ','.join(filter(None, [args.features, 'nottester']))
             args.hub_features = ','.join(filter(None, [args.hub_features, 'nottester']))
-            dist = ROOT / 'dist' / args.label
-            dist.mkdir(parents=True, exist_ok=True)
-            (dist / 'meta.json').write_text(json.dumps(metadata, indent=2) + '\n')
-        {'linux': build, 'windows': build_windows, 'macos': build_macos}[args.target](args)
+            if not args.install:
+                args.dist.mkdir(parents=True, exist_ok=True)
+                (args.dist / 'meta.json').write_text(json.dumps(metadata, indent=2) + '\n')
+        builder = {'linux': build, 'windows': build_windows, 'macos': build_macos}[args.target]
+        if args.install:
+            with tempfile.TemporaryDirectory(prefix='byold-') as temporary:
+                args.dist = Path(temporary)
+                builder(args)
+        else:
+            builder(args)
     except (ValueError, OSError, subprocess.CalledProcessError) as error:
         parser.exit(1, f'Build failed: {error}\n')
 

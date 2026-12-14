@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use wire::client::{
 	Call,
-	mouse::{Arg, tag::{self, CLIENT, MOB, OBJ, TURF}},
+	mouse::{Arg, tag::{self, CLIENT, MOB, OBJ, TURF, TURF_CELL}},
 };
 
 use crate::state::{Scope, State};
@@ -27,6 +27,7 @@ impl State {
 		match kind {
 			OBJ => self.objs.get(&id)?.pos,
 			MOB => self.mobs.get(&id)?.pos,
+			TURF_CELL => self.tile_of(id),
 			TURF => {
 				let (x, y) = tag::turf_xy(id);
 				Some((x, y, self.reach_tile()?.2))
@@ -54,7 +55,7 @@ impl State {
 		let carried = self.carried(target);
 		match s.kind {
 			0 if target.0 == MOB => target == player,
-			0 if target.0 == TURF => self.tile(target) == self.player_tile(),
+			0 if matches!(target.0, TURF | TURF_CELL) => self.tile(target) == self.player_tile(),
 			0 | 8 => carried,
 			1 | 5 => carried || self.near(target, s.range),
 			2 | 6 => target != player && !carried && self.near(target, s.range),
@@ -129,7 +130,7 @@ impl State {
 				let takes = match target.0 {
 					OBJ => 0x1002,
 					MOB => 0x1001,
-					TURF => 0x1020,
+					TURF | TURF_CELL => 0x1020,
 					_ => 0,
 				};
 				let arg = match verb.args.as_slice() {

@@ -220,13 +220,20 @@ impl<'a> Walk<'a, '_> {
 			}
 			self.pick_entry(i, &IDENTITY, None, false, 0, &mut out);
 		}
-		let turf_plane = out.iter().filter(|p| p.own_turf).map(|p| p.plane).min().unwrap_or(i32::MIN);
-		let (mut low, mut turfs, mut rest) = (Vec::new(), Vec::new(), Vec::new());
+		let turf_plane = out.iter().filter(|p| p.own_turf).map(|p| p.plane).min()
+			.or_else(|| out.iter().filter(|p| !p.screen && matches!(p.atom, Member::Turf { .. })).map(|p| p.plane).min())
+			.unwrap_or(i32::MIN);
+		// A vis_contents turf takes precedence over its holder turf, but its
+		// overlays must still yield to movables, even on a higher plane.
+		let (mut low, mut turfs, mut vis_turfs, mut rest) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
 		for p in out {
 			if p.screen && p.plane < turf_plane { low.push(p); }
-			else if p.own_turf { turfs.push(p); } else { rest.push(p); }
+			else if p.own_turf { turfs.push(p); }
+			else if !p.screen && matches!(p.atom, Member::Turf { .. }) { vis_turfs.push(p); }
+			else { rest.push(p); }
 		}
 		low.extend(turfs);
+		low.extend(vis_turfs);
 		low.extend(rest);
 		let mut out = low;
 		for p in &mut out {

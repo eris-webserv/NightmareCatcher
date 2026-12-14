@@ -12,8 +12,7 @@ pub struct Browser {
 	gpu: Option<crate::dmabuf::Gpu>,
 	cursor: Option<(TextureHandle, u64, [f32; 2], f32)>,
 	held: HeldKeys,
-	pub revision: u64,
-	opened: bool,
+	revision: Option<u64>,
 	buttons: u8,
 	last_move: Option<([i32; 2], u32, bool)>,
 	wheel_remainder: egui::Vec2,
@@ -22,6 +21,28 @@ pub struct Browser {
 	shown: bool,
 	visible: bool,
 	popup_open: bool,
+	find: Option<String>,
+}
+
+#[derive(Debug, PartialEq)]
+enum Shortcut {
+	Zoom(i32),
+	Refresh { bypass_cache: bool },
+	DevTools,
+}
+
+fn shortcut(options: u32, key: Key, modifiers: egui::Modifiers) -> Option<Shortcut> {
+	use nc_webview::{OPT_DEVTOOLS, OPT_REFRESH, OPT_ZOOM};
+	let command = modifiers.command && !modifiers.alt;
+	match key {
+		Key::Plus | Key::Equals if command && options & OPT_ZOOM != 0 => Some(Shortcut::Zoom(1)),
+		Key::Minus if command && options & OPT_ZOOM != 0 => Some(Shortcut::Zoom(-1)),
+		Key::Num0 if command && options & OPT_ZOOM != 0 => Some(Shortcut::Zoom(0)),
+		Key::R if command && options & OPT_REFRESH != 0 => Some(Shortcut::Refresh { bypass_cache: modifiers.shift }),
+		Key::F5 if !modifiers.alt && options & OPT_REFRESH != 0 => Some(Shortcut::Refresh { bypass_cache: modifiers.shift || command }),
+		Key::F12 if options & OPT_DEVTOOLS != 0 => Some(Shortcut::DevTools),
+		_ => None,
+	}
 }
 
 // the release lands wherever focus went (alt-tab), so give the page its keyups first
@@ -80,8 +101,12 @@ fn icon(cursor: CursorType) -> egui::CursorIcon {
 }
 
 fn flags(input: &egui::InputState) -> u32 {
+	key_flags(input.modifiers) | button_flags(input)
+}
+
+fn button_flags(input: &egui::InputState) -> u32 {
 	let p = &input.pointer;
-	key_flags(input.modifiers) | event_flags([
+	event_flags([
 		(p.button_down(PointerButton::Primary), EventFlags::EVENTFLAG_LEFT_MOUSE_BUTTON),
 		(p.button_down(PointerButton::Secondary), EventFlags::EVENTFLAG_RIGHT_MOUSE_BUTTON),
 		(p.button_down(PointerButton::Middle), EventFlags::EVENTFLAG_MIDDLE_MOUSE_BUTTON),
@@ -106,10 +131,10 @@ fn event_flags<const N: usize>(flags: [(bool, EventFlags); N]) -> u32 {
 }
 
 impl Browser {
-	pub fn new(name: &str, host: Arc<dyn Host>, fps: u32, background: u32, factory: Option<&crate::dmabuf::Factory>, request_paint: Arc<dyn Fn() + Send + Sync>) -> Result<Self, String> {
+	pub fn new(name: &str, doc: &crate::game::Doc, options: u32, host: Arc<dyn Host>, fps: u32, background: u32, factory: Option<&crate::dmabuf::Factory>, request_paint: Arc<dyn Fn() + Send + Sync>) -> Result<Self, String> {
 		let gpu = factory.filter(|_| cfg!(any(target_os = "linux", windows, target_os = "macos"))).map(|factory| crate::dmabuf::Gpu::new(factory, request_paint.clone()));
-		let view = WebView::new(name, host, fps, background, gpu.as_ref().map(crate::dmabuf::Gpu::sink), request_paint)?;
-		Ok(Self { view, texture: None, requested_size: [0; 2], painted_size: [0; 2], popup: None, gpu, cursor: None, held: Default::default(), revision: 0, opened: false, buttons: 0, last_move: None, wheel_remainder: egui::Vec2::ZERO, last: Default::default(), focused: false, shown: false, visible: false, popup_open: false })
+		let view = WebView::new(name, &doc.file, options, host, fps, background, gpu.as_ref().map(crate::dmabuf::Gpu::sink), request_paint)?;
+		Ok(Self { view, texture: None, requested_size: [0; 2], painted_size: [0; 2], popup: None, gpu, cursor: None, held: Default::default(), revision: Some(doc.revision), buttons: 0, last_move: None, wheel_remainder: egui::Vec2::ZERO, last: Default::default(), focused: false, shown: false, visible: false, popup_open: false, find: None })
 	}
 
 	// a page hidden or closed while focused never sees the blur, and tgui only lets go of the
@@ -117,6 +142,7 @@ impl Browser {
 	pub fn settle(&mut self) {
 		self.visible = std::mem::take(&mut self.shown);
 		if self.visible { return; }
+		self.close_find();
 		if self.focused {
 			refocus(&self.view, &mut self.held, false);
 			self.focused = false;
@@ -130,11 +156,22 @@ impl Browser {
 	}
 
 	pub fn open(&mut self, file: &str, revision: u64) {
-		if self.revision != revision || !self.opened {
+		if self.revision != Some(revision) {
 			self.last_move = None;
+			self.close_find();
 			self.view.open(file);
-			self.opened = true;
-			self.revision = revision;
+			self.revision = Some(revision);
+		}
+	}
+
+	// browse(null) unloads the document but keeps the browsing context.
+	// Simply hiding the control must leave the page running.
+	pub fn blank(&mut self) {
+		if self.revision.take().is_some() {
+			self.close_find();
+			self.view.blank();
+		} else {
+			self.view.tick();
 		}
 	}
 
@@ -272,7 +309,89 @@ impl Browser {
 		}
 		self.menu(&ctx, rect, id);
 		if ui.is_enabled() && !ui.is_sizing_pass() {
+			self.shortcuts(&ctx, &response);
+			self.find_bar(&ctx, rect, &response);
 			self.input(ui, rect, &response, over);
+		}
+	}
+
+	fn shortcuts(&mut self, ctx: &egui::Context, page: &egui::Response) {
+		if !page.has_focus() && !ctx.memory(|m| m.has_focus(page.id.with("find"))) { return; }
+		let options = self.view.options();
+		let mut actions = Vec::new();
+		ctx.input_mut(|i| i.events.retain(|event| {
+			let Event::Key { key, modifiers, pressed, repeat, .. } = event else { return true };
+			let Some(action) = shortcut(options, *key, *modifiers) else { return true };
+			if *pressed && (!repeat || matches!(action, Shortcut::Zoom(_))) {
+				actions.push(action);
+			}
+			false
+		}));
+		for action in actions {
+			match action {
+				Shortcut::Zoom(step) => self.view.zoom(step),
+				Shortcut::Refresh { bypass_cache } => {
+					self.close_find();
+					page.request_focus();
+					self.view.refresh(bypass_cache);
+				}
+				Shortcut::DevTools => self.view.devtools(None),
+			}
+		}
+	}
+
+	fn close_find(&mut self) {
+		if self.find.take().is_some() {
+			self.view.find("", true);
+		}
+	}
+
+	fn find_bar(&mut self, ctx: &egui::Context, rect: Rect, page: &egui::Response) {
+		let field = page.id.with("find");
+		let editing = ctx.memory(|m| m.has_focus(field));
+		if self.view.options() & nc_webview::OPT_FIND == 0 {
+			self.close_find();
+			if editing { page.request_focus(); }
+			return;
+		}
+		let focused = editing || page.has_focus();
+		let open = focused && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::F));
+		if open {
+			let text = self.find.get_or_insert_default();
+			let mut state = egui::TextEdit::load_state(ctx, field).unwrap_or_default();
+			state.cursor.set_char_range(Some(egui::text::CCursorRange::select_all_str(text)));
+			egui::TextEdit::store_state(ctx, field, state);
+		}
+		let Some(text) = &mut self.find else { return };
+		let mut close = focused && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape));
+		let mut step = ctx.input_mut(|i| {
+			let enter = editing && i.consume_key(egui::Modifiers::NONE, Key::Enter);
+			(enter || focused && i.consume_key(egui::Modifiers::NONE, Key::F3)).then_some(!i.modifiers.shift)
+		});
+		egui::Area::new(page.id.with("find-bar")).order(egui::Order::Foreground)
+			.pivot(egui::Align2::RIGHT_TOP).fixed_pos(rect.right_top()).movable(false).show(ctx, |ui| {
+				egui::Frame::popup(ui.style()).show(ui, |ui| {
+					ui.horizontal(|ui| {
+						let width = (rect.width() - 155.0).clamp(70.0, 190.0);
+						let input = ui.add(egui::TextEdit::singleline(text).id(field).hint_text("Find in page").desired_width(width));
+						if input.has_focus() {
+							ctx.memory_mut(|m| m.set_focus_lock_filter(field, egui::EventFilter { escape: true, horizontal_arrows: true, ..Default::default() }));
+						}
+						if input.changed() { self.view.find(text, true); }
+						let (active, count) = self.view.matches();
+						if !text.is_empty() { ui.label(format!("{active}/{count}")); }
+						if ui.button("↑").on_hover_text("Previous (Shift+Enter)").clicked() { step = Some(false); }
+						if ui.button("↓").on_hover_text("Next (Enter)").clicked() { step = Some(true); }
+						close |= ui.button("×").on_hover_text("Close (Esc)").clicked();
+					});
+				});
+			});
+		if close {
+			self.close_find();
+			page.request_focus();
+		} else if open || step.is_some() {
+			if let Some(forward) = step { self.view.find(text, forward); }
+			ctx.memory_mut(|m| m.request_focus(field));
 		}
 	}
 
@@ -359,7 +478,8 @@ impl Browser {
 			if hovered {
 				ui.input(|input| {
 					for entry in &input.events {
-						let Event::MouseWheel { unit, delta, .. } = entry else { continue };
+						let Event::MouseWheel { unit, delta, modifiers, .. } = entry else { continue };
+						let wheel = MouseEvent { modifiers: key_flags(*modifiers) | button_flags(input), ..event };
 						let scroll = match unit {
 							egui::MouseWheelUnit::Line => *delta * if cfg!(target_os = "windows") { 120.0 } else { 100.0 },
 							egui::MouseWheelUnit::Point => *delta,
@@ -368,7 +488,7 @@ impl Browser {
 						let (x, y) = (scroll.x as i32, scroll.y as i32);
 						self.wheel_remainder = scroll - egui::vec2(x as f32, y as f32);
 						if x != 0 || y != 0 {
-							view.wheel(&event, x, y);
+							view.wheel(&wheel, x, y);
 						}
 					}
 				});
@@ -406,22 +526,6 @@ impl Browser {
 				Event::Key { key, physical_key, pressed, mut modifiers, .. } => {
 					let pad = pads.take(key, physical_key, pressed);
 					if modifiers.command && matches!(key, Key::C | Key::X | Key::V) {
-						continue;
-					}
-					if pad.is_none() && modifiers.command && matches!(key, Key::Plus | Key::Equals | Key::Minus | Key::Num0) {
-						if pressed && view.options() & 8 != 0 {
-							view.zoom(match key {
-								Key::Num0 => 0,
-								Key::Minus => -1,
-								_ => 1,
-							});
-						}
-						continue;
-					}
-					if key == Key::F12 && view.options() & 1 != 0 {
-						if pressed {
-							view.devtools(None);
-						}
 						continue;
 					}
 					if let Some(code) = pad.map_or_else(|| crate::keyboard::key_code(key, physical_key), |pad| pad.code(key)) {
@@ -474,4 +578,20 @@ impl Browser {
 			});
 		}
 	}
+}
+
+#[test]
+fn browser_shortcuts_follow_options() {
+	use egui::Modifiers;
+	use nc_webview::{OPT_REFRESH, OPT_ZOOM};
+	for (key, step) in [(Key::Plus, 1), (Key::Equals, 1), (Key::Minus, -1), (Key::Num0, 0)] {
+		assert_eq!(shortcut(OPT_ZOOM, key, Modifiers::COMMAND), Some(Shortcut::Zoom(step)));
+		assert_eq!(shortcut(OPT_REFRESH, key, Modifiers::COMMAND), None);
+		assert_eq!(shortcut(OPT_ZOOM, key, Modifiers::NONE), None);
+	}
+	assert_eq!(shortcut(OPT_REFRESH, Key::F5, Modifiers::NONE), Some(Shortcut::Refresh { bypass_cache: false }));
+	assert_eq!(shortcut(OPT_REFRESH, Key::R, Modifiers::COMMAND), Some(Shortcut::Refresh { bypass_cache: false }));
+	assert_eq!(shortcut(OPT_REFRESH, Key::R, Modifiers::NONE), None);
+	assert_eq!(shortcut(OPT_ZOOM, Key::R, Modifiers::COMMAND), None);
+	assert_eq!(shortcut(0, Key::F5, Modifiers::NONE), None);
 }

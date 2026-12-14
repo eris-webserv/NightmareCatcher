@@ -16,7 +16,9 @@ The following flags are supported by the buildscript:
 - `--features <comma seperated list>`: Specifies specific feature-flags for building NC. The main four flags are `rc2`, `debug` and `tracy`. An example list would be `rc2,tracy`.
 - `--hub-features <comma seperated list>`: --features but for the hub, same format there.
 - `--nottester`: Adds the `nottester` flag and pre-sets a 1 month calendar expiry. **You cannot use this flag while compiling for Windows. You already have BYOND, go sit down and wait.**
-` --target <os>`: Targets a specific OS. Supports cross-compilation. The currently supported OSes are `linux`, `windows` and `macos`. **This will compile a different Adderall package format for each OS.**
+- `--target <os>`: Targets a specific OS. Supports cross-compilation. The currently supported OSes are `linux`, `windows` and `macos`. **This will compile a different Adderall package format for each OS.**
+- `--install`: Immediately runs and installs the packaged build without outputting to dist/.
+- `--keep-old`: When used with `--install`, doesn't wipe your old builds after installation. Equivalent to not checking that box in the installer.
 
 There are probably others that I forgot I added and didn't write.
 
