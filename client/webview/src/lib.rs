@@ -1019,6 +1019,31 @@ wrap_request_handler! {
 	}
 }
 
+const LOCAL_NETWORK_PERMISSIONS: u32 =
+	sys::cef_permission_request_types_t::CEF_PERMISSION_TYPE_LOCAL_NETWORK_ACCESS_DEPRECATED as u32
+		| sys::cef_permission_request_types_t::CEF_PERMISSION_TYPE_LOCAL_NETWORK as u32
+		| sys::cef_permission_request_types_t::CEF_PERMISSION_TYPE_LOOPBACK_NETWORK as u32;
+
+// pages served through ResourceHandler have no real socket peer, so chromium treats them
+// as public and prompts for local/loopback access on localhost websockets; offscreen cef
+// has no prompt UI and defaults to IGNORE without this
+wrap_permission_handler! {
+	struct Permissions {}
+	impl PermissionHandler {
+		fn on_show_permission_prompt(&self, _browser: Option<&mut Browser>, _prompt_id: u64, requesting_origin: Option<&CefString>,
+			requested_permissions: u32, callback: Option<&mut PermissionPromptCallback>) -> i32 {
+			let local = requesting_origin.is_some_and(|o| o.to_string().trim_end_matches('/') == ORIGIN.trim_end_matches('/'));
+			if local && requested_permissions != 0 && requested_permissions & !LOCAL_NETWORK_PERMISSIONS == 0
+				&& let Some(callback) = callback
+			{
+				callback.cont(PermissionRequestResult::ACCEPT);
+				return 1;
+			}
+			0
+		}
+	}
+}
+
 // The native inspector needs its own client so its lifetime is separate from the game page.
 wrap_client! {
 	struct Inspector {}
@@ -1036,6 +1061,7 @@ wrap_client! {
 		fn display_handler(&self) -> Option<DisplayHandler> { Some(Console::new(self.view.clone())) }
 		fn context_menu_handler(&self) -> Option<ContextMenuHandler> { Some(Menus::new(self.view.clone())) }
 		fn dialog_handler(&self) -> Option<DialogHandler> { Some(Dialogs::new()) }
+		fn permission_handler(&self) -> Option<PermissionHandler> { Some(Permissions::new()) }
 		fn request_handler(&self) -> Option<RequestHandler> { Some(Requests::new(self.view.clone())) }
 		fn on_process_message_received(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, source: ProcessId, message: Option<&mut ProcessMessage>) -> i32 {
 			let (Some(frame), Some(message)) = (frame, message) else { return 0 };
